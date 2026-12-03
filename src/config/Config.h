@@ -16,6 +16,7 @@ struct Config {
     bool enableOverlay = true;
     int32_t logLevel = 1;
     uint32_t forceAnisotropy = 16;
+    uint32_t msaaSamples = 4;
     std::string shaderPath = "shaders\\ffp_uber.hlsl";
     std::string postShaderPath = "shaders\\post_hdr_bloom.hlsl";
 

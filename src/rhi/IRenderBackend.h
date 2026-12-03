@@ -201,6 +201,7 @@ struct FrameStats {
     uint32_t triangles3D = 0;
     uint32_t trianglesUI = 0;
     uint32_t activeTextureCount = 0;
+    uint32_t msaaSamples = 1;
 };
 
 struct DebugOverrides {
@@ -209,6 +210,7 @@ struct DebugOverrides {
     bool showUI = true;
     bool vsync = false;
     uint32_t forceAnisotropy = 16;
+    uint32_t msaaSamples = 4;
     bool disableLighting = false;
     bool disableFog = false;
     bool disableAlphaTest = false;

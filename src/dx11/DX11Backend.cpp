@@ -259,6 +259,8 @@ bool DX11Backend::Init(HWND hwnd, uint32_t width, uint32_t height, uint32_t virt
     const auto& cfg = Config::Get();
     m_overrides.vsync = cfg.vsync;
     m_overrides.forceAnisotropy = cfg.forceAnisotropy;
+    m_overrides.msaaSamples = cfg.msaaSamples;
+    m_requestedMsaaSamples = cfg.msaaSamples;
     m_overrides.hdrBloomEnabled = cfg.hdrBloomEnabled;
     m_overrides.toneMapMode = cfg.toneMapMode;
     m_overrides.bloomIntensity = cfg.bloomIntensity;
@@ -357,36 +359,57 @@ bool DX11Backend::Init(HWND hwnd, uint32_t width, uint32_t height, uint32_t virt
 
     m_lastFrameTime = std::chrono::steady_clock::now();
     const float uiScale = static_cast<float>(m_height) / static_cast<float>(std::max(1u, m_virtualHeight));
-    SW_LOG_INFO("DX11Backend ready (render=%ux%u, virtual=%ux%u, scale=%.2fx, tearing=%d, borderless=%d)",
-                m_width, m_height, m_virtualWidth, m_virtualHeight, uiScale,
+    SW_LOG_INFO("DX11Backend ready (render=%ux%u, virtual=%ux%u, scale=%.2fx, msaa=%ux, tearing=%d, borderless=%d)",
+                m_width, m_height, m_virtualWidth, m_virtualHeight, uiScale, m_msaaSamples,
                 m_allowTearing ? 1 : 0, !m_windowed ? 1 : 0);
     return true;
 }
 
 ID3D11RenderTargetView* DX11Backend::GetSceneRTV() const {
-    return (m_postProcess.IsReady() && m_hdrRtv) ? m_hdrRtv.Get() : m_rtv.Get();
+    if (m_postProcess.IsReady()) {
+        if (m_msaaSamples > 1 && m_hdrMsaaRtv) {
+            return m_hdrMsaaRtv.Get();
+        }
+        if (m_hdrRtv) {
+            return m_hdrRtv.Get();
+        }
+    }
+    return m_rtv.Get();
 }
 
-bool DX11Backend::CreateSwapChainResources(uint32_t width, uint32_t height) {
-    m_rtv.Reset();
+uint32_t DX11Backend::ResolveSupportedMSAA(uint32_t requested) const {
+    if (!m_device || !m_postProcess.IsReady() || requested <= 1) {
+        return 1;
+    }
+    static constexpr uint32_t kCandidates[] = { 8, 4, 2 };
+    for (uint32_t s : kCandidates) {
+        if (s > requested) continue;
+        UINT hdrQ = 0;
+        UINT dsvQ = 0;
+        if (SUCCEEDED(m_device->CheckMultisampleQualityLevels(DXGI_FORMAT_R16G16B16A16_FLOAT, s, &hdrQ)) && hdrQ > 0 &&
+            SUCCEEDED(m_device->CheckMultisampleQualityLevels(DXGI_FORMAT_D24_UNORM_S8_UINT, s, &dsvQ)) && dsvQ > 0) {
+            return s;
+        }
+    }
+    return 1;
+}
+
+bool DX11Backend::RecreateSceneTargets(uint32_t width, uint32_t height) {
+    if (!m_device || !m_context || width == 0 || height == 0) {
+        return false;
+    }
+
+    m_context->OMSetRenderTargets(0, nullptr, nullptr);
+    m_hdrMsaaRtv.Reset();
+    m_hdrMsaaTex.Reset();
     m_hdrSrv.Reset();
     m_hdrRtv.Reset();
     m_hdrTex.Reset();
     m_dsv.Reset();
     m_depthTex.Reset();
 
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> backBuffer;
-    HRESULT hr = m_swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(backBuffer.GetAddressOf()));
-    if (FAILED(hr)) {
-        SW_LOG_ERROR("SwapChain GetBuffer failed (0x%08X)", hr);
-        return false;
-    }
-
-    hr = m_device->CreateRenderTargetView(backBuffer.Get(), nullptr, &m_rtv);
-    if (FAILED(hr)) {
-        SW_LOG_ERROR("CreateRenderTargetView failed (0x%08X)", hr);
-        return false;
-    }
+    m_requestedMsaaSamples = m_overrides.msaaSamples;
+    m_msaaSamples = ResolveSupportedMSAA(m_requestedMsaaSamples);
 
     D3D11_TEXTURE2D_DESC hd{};
     hd.Width = width;
@@ -403,8 +426,26 @@ bool DX11Backend::CreateSwapChainResources(uint32_t width, uint32_t height) {
         SW_LOG_ERROR("Failed to create RGBA16F HDR render target (%ux%u)", width, height);
         return false;
     }
-    if (!m_postProcess.Resize(width, height)) {
-        SW_LOG_ERROR("DX11PostProcess::Resize(%ux%u) failed", width, height);
+
+    if (m_msaaSamples > 1) {
+        D3D11_TEXTURE2D_DESC msd{};
+        msd.Width = width;
+        msd.Height = height;
+        msd.MipLevels = 1;
+        msd.ArraySize = 1;
+        msd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        msd.SampleDesc.Count = m_msaaSamples;
+        msd.SampleDesc.Quality = 0;
+        msd.Usage = D3D11_USAGE_DEFAULT;
+        msd.BindFlags = D3D11_BIND_RENDER_TARGET;
+        if (FAILED(m_device->CreateTexture2D(&msd, nullptr, &m_hdrMsaaTex)) ||
+            FAILED(m_device->CreateRenderTargetView(m_hdrMsaaTex.Get(), nullptr, &m_hdrMsaaRtv))) {
+            SW_LOG_ERROR("Failed to create %ux MSAA RGBA16F target (%ux%u); falling back to 1x",
+                         m_msaaSamples, width, height);
+            m_hdrMsaaRtv.Reset();
+            m_hdrMsaaTex.Reset();
+            m_msaaSamples = 1;
+        }
     }
 
     D3D11_TEXTURE2D_DESC dd{};
@@ -413,23 +454,52 @@ bool DX11Backend::CreateSwapChainResources(uint32_t width, uint32_t height) {
     dd.MipLevels = 1;
     dd.ArraySize = 1;
     dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
-    dd.SampleDesc.Count = 1;
+    dd.SampleDesc.Count = m_msaaSamples;
+    dd.SampleDesc.Quality = 0;
     dd.Usage = D3D11_USAGE_DEFAULT;
     dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-    hr = m_device->CreateTexture2D(&dd, nullptr, &m_depthTex);
+    HRESULT hr = m_device->CreateTexture2D(&dd, nullptr, &m_depthTex);
     if (FAILED(hr)) {
-        SW_LOG_ERROR("CreateTexture2D depth failed (0x%08X)", hr);
+        SW_LOG_ERROR("CreateTexture2D depth failed (msaa=%ux, hr=0x%08X)", m_msaaSamples, hr);
         return false;
     }
 
     hr = m_device->CreateDepthStencilView(m_depthTex.Get(), nullptr, &m_dsv);
     if (FAILED(hr)) {
-        SW_LOG_ERROR("CreateDepthStencilView failed (0x%08X)", hr);
+        SW_LOG_ERROR("CreateDepthStencilView failed (msaa=%ux, hr=0x%08X)", m_msaaSamples, hr);
         return false;
     }
 
     ID3D11RenderTargetView* sceneRtv = GetSceneRTV();
     m_context->OMSetRenderTargets(1, &sceneRtv, m_dsv.Get());
+    m_stats.msaaSamples = m_msaaSamples;
+    SW_LOG_INFO("Scene targets created (%ux%u, HDR=RGBA16F, MSAA=%ux)", width, height, m_msaaSamples);
+    return true;
+}
+
+bool DX11Backend::CreateSwapChainResources(uint32_t width, uint32_t height) {
+    m_rtv.Reset();
+
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> backBuffer;
+    HRESULT hr = m_swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(backBuffer.GetAddressOf()));
+    if (FAILED(hr)) {
+        SW_LOG_ERROR("SwapChain GetBuffer failed (0x%08X)", hr);
+        return false;
+    }
+
+    hr = m_device->CreateRenderTargetView(backBuffer.Get(), nullptr, &m_rtv);
+    if (FAILED(hr)) {
+        SW_LOG_ERROR("CreateRenderTargetView failed (0x%08X)", hr);
+        return false;
+    }
+
+    if (!RecreateSceneTargets(width, height)) {
+        return false;
+    }
+    if (!m_postProcess.Resize(width, height)) {
+        SW_LOG_ERROR("DX11PostProcess::Resize(%ux%u) failed", width, height);
+    }
+
     m_stats.width = width;
     m_stats.height = height;
     return true;
@@ -450,6 +520,8 @@ bool DX11Backend::Resize(uint32_t width, uint32_t height, uint32_t virtualWidth,
 
     m_context->OMSetRenderTargets(0, nullptr, nullptr);
     m_rtv.Reset();
+    m_hdrMsaaRtv.Reset();
+    m_hdrMsaaTex.Reset();
     m_hdrSrv.Reset();
     m_hdrRtv.Reset();
     m_hdrTex.Reset();
@@ -480,6 +552,8 @@ void DX11Backend::Shutdown() {
     }
     m_dsv.Reset();
     m_depthTex.Reset();
+    m_hdrMsaaRtv.Reset();
+    m_hdrMsaaTex.Reset();
     m_hdrSrv.Reset();
     m_hdrRtv.Reset();
     m_hdrTex.Reset();
@@ -785,6 +859,9 @@ void DX11Backend::DrawUser(PrimitiveType prim, const void* vdata, uint32_t vcoun
 void DX11Backend::EndFrameAndPresent(const std::function<void()>& overlayCallback) {
     if (m_postProcess.IsReady() && m_hdrSrv && m_rtv) {
         m_context->OMSetRenderTargets(0, nullptr, nullptr);
+        if (m_msaaSamples > 1 && m_hdrMsaaTex && m_hdrTex) {
+            m_context->ResolveSubresource(m_hdrTex.Get(), 0, m_hdrMsaaTex.Get(), 0, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        }
         m_postProcess.Execute(m_hdrSrv.Get(), m_rtv.Get(), m_width, m_height, m_overrides);
     }
 
@@ -798,6 +875,10 @@ void DX11Backend::EndFrameAndPresent(const std::function<void()>& overlayCallbac
     UINT syncInterval = m_overrides.vsync ? 1u : 0u;
     UINT presentFlags = (!m_overrides.vsync && m_allowTearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
     m_swapChain->Present(syncInterval, presentFlags);
+
+    if (m_overrides.msaaSamples != m_requestedMsaaSamples) {
+        RecreateSceneTargets(m_width, m_height);
+    }
 
     // Update FPS / frame time
     auto now = std::chrono::steady_clock::now();

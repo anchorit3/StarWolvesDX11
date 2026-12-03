@@ -65,6 +65,8 @@ private:
     };
 
     bool CreateSwapChainResources(uint32_t width, uint32_t height);
+    bool RecreateSceneTargets(uint32_t width, uint32_t height);
+    uint32_t ResolveSupportedMSAA(uint32_t requested) const;
     void ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bool windowed);
     void BindBoundTextures(const FFPState& state);
     void RecordDrawStats(PrimitiveType prim, uint32_t primCount, RenderPass pass);
@@ -77,6 +79,8 @@ private:
     uint32_t m_virtualHeight = 720;
     bool m_windowed = true;
     bool m_allowTearing = false;
+    uint32_t m_requestedMsaaSamples = 4;
+    uint32_t m_msaaSamples = 1;
 
     HMODULE m_d3d11Mod = nullptr;
     HMODULE m_dxgiMod = nullptr;
@@ -89,6 +93,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D>         m_hdrTex;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView>  m_hdrRtv;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_hdrSrv;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D>         m_hdrMsaaTex;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView>  m_hdrMsaaRtv;
     Microsoft::WRL::ComPtr<ID3D11Texture2D>         m_depthTex;
     Microsoft::WRL::ComPtr<ID3D11DepthStencilView>  m_dsv;
 

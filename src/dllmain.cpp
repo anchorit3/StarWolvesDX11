@@ -35,12 +35,12 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID) {
         sw::Logger::Init(logPath, static_cast<sw::LogLevel>(cfg.logLevel));
         SW_LOG_INFO("=== Star Wolves DX11 Renderer Starting ===");
         SW_LOG_INFO("DLL Dir: %s", cfg.dllDirectory.c_str());
-        SW_LOG_INFO("Config: Borderless=%d Render=%ux%u UIScale=%.2f OverlayScale=%.2f VSync=%d Hooks=%d Overlay=%d Aniso=%u",
+        SW_LOG_INFO("Config: Borderless=%d Render=%ux%u UIScale=%.2f OverlayScale=%.2f VSync=%d Hooks=%d Overlay=%d Aniso=%u MSAA=%ux",
                     cfg.borderlessWindowed ? 1 : 0,
                     cfg.renderWidth, cfg.renderHeight,
                     cfg.uiScale, cfg.overlayScale,
                     cfg.vsync ? 1 : 0,
-                    cfg.enableHooks ? 1 : 0, cfg.enableOverlay ? 1 : 0, cfg.forceAnisotropy);
+                    cfg.enableHooks ? 1 : 0, cfg.enableOverlay ? 1 : 0, cfg.forceAnisotropy, cfg.msaaSamples);
 
         if (cfg.enableHooks) {
             sw::EngineHooks::Install();

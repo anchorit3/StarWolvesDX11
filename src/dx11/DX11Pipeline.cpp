@@ -530,6 +530,8 @@ ID3D11RasterizerState* DX11Pipeline::GetOrCreateRasterizerState(const FFPState& 
     }
     desc.DepthClipEnable = TRUE;
     desc.ScissorEnable = state.scissorEnable ? TRUE : FALSE;
+    desc.MultisampleEnable = TRUE;
+    desc.AntialiasedLineEnable = FALSE;
 
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs;
     if (FAILED(m_device->CreateRasterizerState(&desc, &rs))) {

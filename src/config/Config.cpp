@@ -38,6 +38,11 @@ void Config::LoadFromDllModule(void* hModule) {
     enableOverlay      = GetPrivateProfileIntA("General", "EnableOverlay", 1, iniPath.c_str()) != 0;
     logLevel           = GetPrivateProfileIntA("General", "LogLevel", 1, iniPath.c_str());
     forceAnisotropy    = static_cast<uint32_t>(GetPrivateProfileIntA("General", "ForceAnisotropy", 16, iniPath.c_str()));
+    msaaSamples        = static_cast<uint32_t>(GetPrivateProfileIntA("General", "MSAA", 4, iniPath.c_str()));
+    if (msaaSamples >= 8) msaaSamples = 8;
+    else if (msaaSamples >= 4) msaaSamples = 4;
+    else if (msaaSamples >= 2) msaaSamples = 2;
+    else msaaSamples = 1;
 
     char shaderBuf[MAX_PATH] = {};
     GetPrivateProfileStringA("General", "ShaderPath", "shaders\\ffp_uber.hlsl", shaderBuf, MAX_PATH, iniPath.c_str());
@@ -107,6 +112,9 @@ void Config::SaveDisplaySettings() const {
 
     std::snprintf(buf, sizeof(buf), "%.2f", overlayScale);
     WritePrivateProfileStringA("General", "OverlayScale", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%u", msaaSamples);
+    WritePrivateProfileStringA("General", "MSAA", buf, iniPath.c_str());
 }
 
 void Config::ComputeResolutions(

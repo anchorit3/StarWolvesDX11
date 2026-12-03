@@ -239,8 +239,13 @@ void DebugOverlay::Render() {
 
         const float gameUiScale = static_cast<float>(stats.height) / static_cast<float>(std::max(1u, stats.virtualHeight));
         ImGui::Text("Backend: %s", m_backend->GetBackendName());
-        ImGui::Text("Render: %u x %u (%s)", stats.width, stats.height,
-                    stats.borderless ? "Borderless Fullscreen" : "Windowed");
+        if (stats.msaaSamples > 1) {
+            ImGui::Text("Render: %u x %u (%s, %ux MSAA)", stats.width, stats.height,
+                        stats.borderless ? "Borderless Fullscreen" : "Windowed", stats.msaaSamples);
+        } else {
+            ImGui::Text("Render: %u x %u (%s, No MSAA)", stats.width, stats.height,
+                        stats.borderless ? "Borderless Fullscreen" : "Windowed");
+        }
         ImGui::Text("UI Virtual: %u x %u (%.2fx)", stats.virtualWidth, stats.virtualHeight, gameUiScale);
         ImGui::Text("FPS: %.1f (%.2f ms)", stats.fps, stats.frameMs);
         ImGui::Text("Engine Hooks: %s (3D layers/frames: %llu)",
@@ -264,9 +269,22 @@ void DebugOverlay::Render() {
             EngineHooks::RequestDisplayReapply();
             m_savedNotice = false;
         }
+        static const char* kMsaaLabels[] = { "Off (1x)", "2x MSAA", "4x MSAA", "8x MSAA" };
+        static constexpr uint32_t kMsaaValues[] = { 1, 2, 4, 8 };
+        int msaaIdx = 0;
+        if (ov.msaaSamples >= 8) msaaIdx = 3;
+        else if (ov.msaaSamples >= 4) msaaIdx = 2;
+        else if (ov.msaaSamples >= 2) msaaIdx = 1;
+        if (ImGui::Combo("MSAA", &msaaIdx, kMsaaLabels, IM_ARRAYSIZE(kMsaaLabels))) {
+            ov.msaaSamples = kMsaaValues[msaaIdx];
+            Config::Get().msaaSamples = ov.msaaSamples;
+            m_savedNotice = false;
+        }
         if (ImGui::Button("Save to sw_dx11.ini")) {
-            Config::Get().uiScale = kScaleValues[m_scalePresetIdx];
-            Config::Get().SaveDisplaySettings();
+            auto& cfg = Config::Get();
+            cfg.uiScale = kScaleValues[m_scalePresetIdx];
+            cfg.msaaSamples = ov.msaaSamples;
+            cfg.SaveDisplaySettings();
             m_savedNotice = true;
         }
         ImGui::SameLine();
