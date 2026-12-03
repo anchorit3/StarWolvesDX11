@@ -98,6 +98,9 @@ cbuffer CBPixel : register(b2)
     float  FogEnd;
     float  FogDensity;
     uint   OverrideFlags;  // bit0=disableFog, bit1=disableAlphaTest
+
+    float  HdrOutputGain;
+    float3 PadPS;
 };
 
 struct VSInput
@@ -445,5 +448,6 @@ float4 PSMain(PSInput input) : SV_TARGET
         current.rgb = lerp(FogColor.rgb, current.rgb, saturate(fogFactor));
     }
 
+    current.rgb *= HdrOutputGain;
     return current;
 }

@@ -66,6 +66,7 @@ add_library(d3d9 SHARED
     src/config/Config.cpp
     src/hooks/EngineHooks.cpp
     src/dx11/DX11Pipeline.cpp
+    src/dx11/DX11PostProcess.cpp
     src/dx11/DX11Backend.cpp
     src/d3d9/ProxyD3D9.cpp
     src/d3d9/ProxyBuffers9.cpp

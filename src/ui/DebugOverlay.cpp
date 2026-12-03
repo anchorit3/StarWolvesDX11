@@ -283,6 +283,49 @@ void DebugOverlay::Render() {
             ov.forceAnisotropy = static_cast<uint32_t>(aniso);
         }
 
+        ImGui::SeparatorText("HDR & Bloom");
+        bool hdrChanged = false;
+        hdrChanged |= ImGui::Checkbox("Enable HDR & Bloom", &ov.hdrBloomEnabled);
+        static const char* kToneMapLabels[] = {
+            "ACES Filmic", "Reinhard Luminance", "Neutral (SDR + Bloom)"
+        };
+        hdrChanged |= ImGui::Combo("Tone Mapping", &ov.toneMapMode, kToneMapLabels, IM_ARRAYSIZE(kToneMapLabels));
+        hdrChanged |= ImGui::SliderFloat("Bloom Intensity", &ov.bloomIntensity, 0.0f, 2.0f, "%.2f");
+        hdrChanged |= ImGui::SliderFloat("Bloom Threshold", &ov.bloomThreshold, 0.0f, 3.0f, "%.2f");
+        hdrChanged |= ImGui::SliderFloat("Bloom Soft Knee", &ov.bloomKnee, 0.0f, 1.0f, "%.2f");
+        hdrChanged |= ImGui::SliderFloat("Additive HDR Boost", &ov.additiveHdrBoost, 1.0f, 6.0f, "%.2fx");
+        hdrChanged |= ImGui::SliderFloat("Exposure", &ov.exposure, 0.5f, 2.0f, "%.2f");
+        if (hdrChanged) {
+            m_hdrSavedNotice = false;
+        }
+        if (ImGui::Button("Reset HDR")) {
+            ov.hdrBloomEnabled = true;
+            ov.toneMapMode = 0;
+            ov.bloomIntensity = 0.45f;
+            ov.bloomThreshold = 0.85f;
+            ov.bloomKnee = 0.50f;
+            ov.additiveHdrBoost = 2.50f;
+            ov.exposure = 1.00f;
+            m_hdrSavedNotice = false;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Save HDR to sw_dx11.ini")) {
+            auto& cfg = Config::Get();
+            cfg.hdrBloomEnabled  = ov.hdrBloomEnabled;
+            cfg.toneMapMode      = ov.toneMapMode;
+            cfg.bloomIntensity   = ov.bloomIntensity;
+            cfg.bloomThreshold   = ov.bloomThreshold;
+            cfg.bloomKnee        = ov.bloomKnee;
+            cfg.additiveHdrBoost = ov.additiveHdrBoost;
+            cfg.exposure         = ov.exposure;
+            cfg.SaveHDRSettings();
+            m_hdrSavedNotice = true;
+        }
+        if (m_hdrSavedNotice) {
+            ImGui::SameLine();
+            ImGui::TextUnformatted("Saved!");
+        }
+
         if (ImGui::CollapsingHeader("Texture Inspector")) {
             ImGui::InputText("Filter", m_texFilter, sizeof(m_texFilter));
             auto texList = m_backend->GetTextureList();

@@ -2,6 +2,7 @@
 
 #include "../rhi/IRenderBackend.h"
 #include "DX11Pipeline.h"
+#include "DX11PostProcess.h"
 
 #include <d3d11.h>
 #include <dxgi1_5.h>
@@ -67,6 +68,7 @@ private:
     void ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bool windowed);
     void BindBoundTextures(const FFPState& state);
     void RecordDrawStats(PrimitiveType prim, uint32_t primCount, RenderPass pass);
+    ID3D11RenderTargetView* GetSceneRTV() const;
 
     HWND m_hwnd = nullptr;
     uint32_t m_width = 1280;
@@ -84,10 +86,14 @@ private:
     Microsoft::WRL::ComPtr<ID3D11DeviceContext>     m_context;
     Microsoft::WRL::ComPtr<IDXGISwapChain1>         m_swapChain;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView>  m_rtv;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D>         m_hdrTex;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView>  m_hdrRtv;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_hdrSrv;
     Microsoft::WRL::ComPtr<ID3D11Texture2D>         m_depthTex;
     Microsoft::WRL::ComPtr<ID3D11DepthStencilView>  m_dsv;
 
-    DX11Pipeline m_pipeline;
+    DX11Pipeline    m_pipeline;
+    DX11PostProcess m_postProcess;
 
     uint32_t m_nextHandle = 1;
     std::unordered_map<BufferHandle, GPUBuffer> m_buffers;

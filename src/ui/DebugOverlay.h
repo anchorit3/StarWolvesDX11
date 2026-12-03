@@ -33,6 +33,7 @@ private:
     float m_uiScale = 1.0f;
     int m_scalePresetIdx = 0;
     bool m_savedNotice = false;
+    bool m_hdrSavedNotice = false;
     float m_diMouseX = 0.0f;
     float m_diMouseY = 0.0f;
     bool m_diMouseDown[3] = {false, false, false};

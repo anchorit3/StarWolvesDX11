@@ -55,6 +55,11 @@ if errorlevel 1 (
     echo [ERROR] Failed to copy ffp_uber.hlsl
     exit /b 1
 )
+copy /Y "%ROOT%\shaders\post_hdr_bloom.hlsl" "%GAME_DIR%\shaders\post_hdr_bloom.hlsl" >nul
+if errorlevel 1 (
+    echo [ERROR] Failed to copy post_hdr_bloom.hlsl
+    exit /b 1
+)
 
 if not exist "%GAME_DIR%\sw_dx11.ini" (
     copy /Y "%ROOT%\sw_dx11.ini" "%GAME_DIR%\sw_dx11.ini" >nul

@@ -109,6 +109,9 @@ struct alignas(16) HLSLPixelCB {
     float FogEnd;
     float FogDensity;
     uint32_t OverrideFlags;
+
+    float HdrOutputGain;
+    float PadPS[3];
 };
 
 static_assert(sizeof(HLSLTransformCB) % 16 == 0);
@@ -810,6 +813,8 @@ bool DX11Pipeline::BindStateAndConstants(const FFPState& state, const DebugOverr
             cb->FogEnd = state.fogEnd;
             cb->FogDensity = state.fogDensity;
             cb->OverrideFlags = (overrides.disableFog ? 1u : 0u) | (overrides.disableAlphaTest ? 2u : 0u);
+            const bool isAdditive = state.alphaBlendEnable && (state.destBlend == D3DBLEND_ONE);
+            cb->HdrOutputGain = (overrides.hdrBloomEnabled && isAdditive) ? overrides.additiveHdrBoost : 1.0f;
             m_ctx->Unmap(m_cbPixel.Get(), 0);
         }
     }

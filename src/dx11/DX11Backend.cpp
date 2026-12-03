@@ -239,6 +239,13 @@ bool DX11Backend::Init(HWND hwnd, uint32_t width, uint32_t height, uint32_t virt
     const auto& cfg = Config::Get();
     m_overrides.vsync = cfg.vsync;
     m_overrides.forceAnisotropy = cfg.forceAnisotropy;
+    m_overrides.hdrBloomEnabled = cfg.hdrBloomEnabled;
+    m_overrides.toneMapMode = cfg.toneMapMode;
+    m_overrides.bloomIntensity = cfg.bloomIntensity;
+    m_overrides.bloomThreshold = cfg.bloomThreshold;
+    m_overrides.bloomKnee = cfg.bloomKnee;
+    m_overrides.additiveHdrBoost = cfg.additiveHdrBoost;
+    m_overrides.exposure = cfg.exposure;
 
     m_dxgiMod = LoadSystemDLL("dxgi.dll");
     m_d3d11Mod = LoadSystemDLL("d3d11.dll");
@@ -323,6 +330,14 @@ bool DX11Backend::Init(HWND hwnd, uint32_t width, uint32_t height, uint32_t virt
         return false;
     }
 
+    const std::string resolvedPostShader = cfg.ResolvePath(cfg.postShaderPath);
+    if (!m_postProcess.Init(m_device.Get(), m_context.Get(), resolvedPostShader)) {
+        SW_LOG_ERROR("DX11PostProcess init failed; continuing without HDR/Bloom");
+    } else if (m_hdrRtv) {
+        ID3D11RenderTargetView* sceneRtv = GetSceneRTV();
+        m_context->OMSetRenderTargets(1, &sceneRtv, m_dsv.Get());
+    }
+
     m_lastFrameTime = std::chrono::steady_clock::now();
     const float uiScale = static_cast<float>(m_height) / static_cast<float>(std::max(1u, m_virtualHeight));
     SW_LOG_INFO("DX11Backend ready (render=%ux%u, virtual=%ux%u, scale=%.2fx, tearing=%d, borderless=%d)",
@@ -331,8 +346,15 @@ bool DX11Backend::Init(HWND hwnd, uint32_t width, uint32_t height, uint32_t virt
     return true;
 }
 
+ID3D11RenderTargetView* DX11Backend::GetSceneRTV() const {
+    return (m_postProcess.IsReady() && m_hdrRtv) ? m_hdrRtv.Get() : m_rtv.Get();
+}
+
 bool DX11Backend::CreateSwapChainResources(uint32_t width, uint32_t height) {
     m_rtv.Reset();
+    m_hdrSrv.Reset();
+    m_hdrRtv.Reset();
+    m_hdrTex.Reset();
     m_dsv.Reset();
     m_depthTex.Reset();
 
@@ -347,6 +369,25 @@ bool DX11Backend::CreateSwapChainResources(uint32_t width, uint32_t height) {
     if (FAILED(hr)) {
         SW_LOG_ERROR("CreateRenderTargetView failed (0x%08X)", hr);
         return false;
+    }
+
+    D3D11_TEXTURE2D_DESC hd{};
+    hd.Width = width;
+    hd.Height = height;
+    hd.MipLevels = 1;
+    hd.ArraySize = 1;
+    hd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    hd.SampleDesc.Count = 1;
+    hd.Usage = D3D11_USAGE_DEFAULT;
+    hd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(m_device->CreateTexture2D(&hd, nullptr, &m_hdrTex)) ||
+        FAILED(m_device->CreateRenderTargetView(m_hdrTex.Get(), nullptr, &m_hdrRtv)) ||
+        FAILED(m_device->CreateShaderResourceView(m_hdrTex.Get(), nullptr, &m_hdrSrv))) {
+        SW_LOG_ERROR("Failed to create RGBA16F HDR render target (%ux%u)", width, height);
+        return false;
+    }
+    if (!m_postProcess.Resize(width, height)) {
+        SW_LOG_ERROR("DX11PostProcess::Resize(%ux%u) failed", width, height);
     }
 
     D3D11_TEXTURE2D_DESC dd{};
@@ -370,7 +411,8 @@ bool DX11Backend::CreateSwapChainResources(uint32_t width, uint32_t height) {
         return false;
     }
 
-    m_context->OMSetRenderTargets(1, m_rtv.GetAddressOf(), m_dsv.Get());
+    ID3D11RenderTargetView* sceneRtv = GetSceneRTV();
+    m_context->OMSetRenderTargets(1, &sceneRtv, m_dsv.Get());
     m_stats.width = width;
     m_stats.height = height;
     return true;
@@ -391,6 +433,9 @@ bool DX11Backend::Resize(uint32_t width, uint32_t height, uint32_t virtualWidth,
 
     m_context->OMSetRenderTargets(0, nullptr, nullptr);
     m_rtv.Reset();
+    m_hdrSrv.Reset();
+    m_hdrRtv.Reset();
+    m_hdrTex.Reset();
     m_dsv.Reset();
     m_depthTex.Reset();
 
@@ -409,6 +454,7 @@ void DX11Backend::Shutdown() {
     if (m_context) {
         m_context->ClearState();
     }
+    m_postProcess.Shutdown();
     m_pipeline.Shutdown();
     m_buffers.clear();
     {
@@ -417,6 +463,9 @@ void DX11Backend::Shutdown() {
     }
     m_dsv.Reset();
     m_depthTex.Reset();
+    m_hdrSrv.Reset();
+    m_hdrRtv.Reset();
+    m_hdrTex.Reset();
     m_rtv.Reset();
     m_swapChain.Reset();
     m_context.Reset();
@@ -540,14 +589,15 @@ void DX11Backend::DestroyTexture(TextureHandle handle) {
 }
 
 void DX11Backend::Clear(bool color, bool depth, bool stencil, uint32_t argb, float z, uint32_t s) {
-    if (color && m_rtv) {
+    ID3D11RenderTargetView* sceneRtv = GetSceneRTV();
+    if (color && sceneRtv) {
         const float rgba[4] = {
             ((argb >> 16) & 0xFF) / 255.0f,
             ((argb >> 8)  & 0xFF) / 255.0f,
             ((argb)       & 0xFF) / 255.0f,
             ((argb >> 24) & 0xFF) / 255.0f
         };
-        m_context->ClearRenderTargetView(m_rtv.Get(), rgba);
+        m_context->ClearRenderTargetView(sceneRtv, rgba);
     }
     if ((depth || stencil) && m_dsv) {
         UINT flags = (depth ? D3D11_CLEAR_DEPTH : 0) | (stencil ? D3D11_CLEAR_STENCIL : 0);
@@ -560,7 +610,8 @@ void DX11Backend::BeginFrame() {
     m_stats.drawCallsUI = 0;
     m_stats.triangles3D = 0;
     m_stats.trianglesUI = 0;
-    m_context->OMSetRenderTargets(1, m_rtv.GetAddressOf(), m_dsv.Get());
+    ID3D11RenderTargetView* sceneRtv = GetSceneRTV();
+    m_context->OMSetRenderTargets(1, &sceneRtv, m_dsv.Get());
 }
 
 void DX11Backend::BindBoundTextures(const FFPState& state) {
@@ -715,8 +766,15 @@ void DX11Backend::DrawUser(PrimitiveType prim, const void* vdata, uint32_t vcoun
 }
 
 void DX11Backend::EndFrameAndPresent(const std::function<void()>& overlayCallback) {
+    if (m_postProcess.IsReady() && m_hdrSrv && m_rtv) {
+        m_context->OMSetRenderTargets(0, nullptr, nullptr);
+        m_postProcess.Execute(m_hdrSrv.Get(), m_rtv.Get(), m_width, m_height, m_overrides);
+    }
+
     if (overlayCallback) {
         m_context->OMSetRenderTargets(1, m_rtv.GetAddressOf(), nullptr);
+        D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(m_width), static_cast<float>(m_height), 0.0f, 1.0f};
+        m_context->RSSetViewports(1, &vp);
         overlayCallback();
     }
 

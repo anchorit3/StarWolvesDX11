@@ -42,6 +42,52 @@ void Config::LoadFromDllModule(void* hModule) {
     char shaderBuf[MAX_PATH] = {};
     GetPrivateProfileStringA("General", "ShaderPath", "shaders\\ffp_uber.hlsl", shaderBuf, MAX_PATH, iniPath.c_str());
     shaderPath = shaderBuf;
+
+    GetPrivateProfileStringA("General", "PostShaderPath", "shaders\\post_hdr_bloom.hlsl", shaderBuf, MAX_PATH, iniPath.c_str());
+    postShaderPath = shaderBuf;
+
+    hdrBloomEnabled = GetPrivateProfileIntA("HDR", "EnableHDRBloom", 1, iniPath.c_str()) != 0;
+    toneMapMode     = GetPrivateProfileIntA("HDR", "ToneMapMode", 0, iniPath.c_str());
+
+    GetPrivateProfileStringA("HDR", "BloomIntensity", "0.45", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    bloomIntensity = std::strtof(floatBuf, nullptr);
+
+    GetPrivateProfileStringA("HDR", "BloomThreshold", "0.85", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    bloomThreshold = std::strtof(floatBuf, nullptr);
+
+    GetPrivateProfileStringA("HDR", "BloomKnee", "0.50", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    bloomKnee = std::strtof(floatBuf, nullptr);
+
+    GetPrivateProfileStringA("HDR", "AdditiveHDRBoost", "2.50", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    additiveHdrBoost = std::strtof(floatBuf, nullptr);
+
+    GetPrivateProfileStringA("HDR", "Exposure", "1.00", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    exposure = std::strtof(floatBuf, nullptr);
+}
+
+void Config::SaveHDRSettings() const {
+    const std::string iniPath = dllDirectory + "sw_dx11.ini";
+    char buf[64] = {};
+
+    WritePrivateProfileStringA("HDR", "EnableHDRBloom", hdrBloomEnabled ? "1" : "0", iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%d", toneMapMode);
+    WritePrivateProfileStringA("HDR", "ToneMapMode", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.2f", bloomIntensity);
+    WritePrivateProfileStringA("HDR", "BloomIntensity", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.2f", bloomThreshold);
+    WritePrivateProfileStringA("HDR", "BloomThreshold", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.2f", bloomKnee);
+    WritePrivateProfileStringA("HDR", "BloomKnee", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.2f", additiveHdrBoost);
+    WritePrivateProfileStringA("HDR", "AdditiveHDRBoost", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.2f", exposure);
+    WritePrivateProfileStringA("HDR", "Exposure", buf, iniPath.c_str());
 }
 
 void Config::SaveDisplaySettings() const {

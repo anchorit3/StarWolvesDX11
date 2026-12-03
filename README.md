@@ -7,6 +7,10 @@
 - **Faithful Direct3D 11 Fixed-Function Replacement** ([shaders/ffp_uber.hlsl](shaders/ffp_uber.hlsl)):
   - Full 3D & `XYZRHW` screen-space rendering, up to 8 lights, 2 texture stages (including `MODULATEALPHA_ADDCOLOR`, `MODULATECOLOR_ADDALPHA`, `BLENDFACTORALPHA`, `BLENDTEXTUREALPHAPM`), texgen (`CAMERASPACEREFLECTIONVECTOR`, `SPHEREMAP`), alpha testing, and fog.
   - Preserves the game's original x87 FPU control word (`_PC_53`) across DX11 init, device creation, reset, and present so 64-bit ODE physics does not break with `1.#QNAN0`.
+- **HDR Rendering, Mip-Chain Bloom & Tone Mapping** ([shaders/post_hdr_bloom.hlsl](shaders/post_hdr_bloom.hlsl)):
+  - Offscreen `RGBA16F` scene buffer + 5-level `R11G11B10F` Karis-filtered Bloom chain.
+  - Smart additive HDR boost (`AdditiveHDRBoost`) so lasers, engine thrusters, explosions, and flares glow naturally in HDR.
+  - Selectable ACES Filmic, Reinhard Luminance, or Neutral tone mapping with live sliders & INI persistence under **F11**.
 - **Native 4K Borderless Fullscreen & Independent UI Scaling**:
   - `Per-Monitor DPI Aware v2` + DXGI Flip Model (`DXGI_SWAP_EFFECT_FLIP_DISCARD`, tearing support).
   - Decouples physical 3D rendering resolution (`3840x2160` on 4K displays, or custom `RenderWidth`/`RenderHeight`) from the virtual UI/mouse coordinate space (`UIScale=0.0` auto-calculates `physH / 1080.0`, i.e., `2.0x` -> `1920x1080` virtual at 4K).

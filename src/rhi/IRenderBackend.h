@@ -212,6 +212,14 @@ struct DebugOverrides {
     bool disableLighting = false;
     bool disableFog = false;
     bool disableAlphaTest = false;
+
+    bool hdrBloomEnabled = true;
+    int32_t toneMapMode = 0; // 0=ACES Filmic, 1=Reinhard, 2=Neutral
+    float bloomIntensity = 0.45f;
+    float bloomThreshold = 0.85f;
+    float bloomKnee = 0.50f;
+    float additiveHdrBoost = 2.50f;
+    float exposure = 1.00f;
 };
 
 struct TextureInfoEntry {

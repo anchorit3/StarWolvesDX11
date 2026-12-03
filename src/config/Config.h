@@ -17,12 +17,22 @@ struct Config {
     int32_t logLevel = 1;
     uint32_t forceAnisotropy = 16;
     std::string shaderPath = "shaders\\ffp_uber.hlsl";
+    std::string postShaderPath = "shaders\\post_hdr_bloom.hlsl";
+
+    bool hdrBloomEnabled = true;
+    int32_t toneMapMode = 0;
+    float bloomIntensity = 0.45f;
+    float bloomThreshold = 0.85f;
+    float bloomKnee = 0.50f;
+    float additiveHdrBoost = 2.50f;
+    float exposure = 1.00f;
 
     std::string dllDirectory;
 
     static Config& Get();
     void LoadFromDllModule(void* hModule);
     void SaveDisplaySettings() const;
+    void SaveHDRSettings() const;
     std::string ResolvePath(const std::string& relativeOrAbsolute) const;
 
     static void ComputeResolutions(
