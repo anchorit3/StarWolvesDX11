@@ -82,5 +82,33 @@ if defined DXC_BIN_DIR (
     echo   [INFO] x86 dxcompiler.dll not found in Windows Kits; DX12 will use D3DCompile SM 5.0 fallback
 )
 
+set "HOST64_SRC=%ROOT%\build64\sw_dx12_host64.exe"
+if not exist "%HOST64_SRC%" (
+    echo   [INFO] sw_dx12_host64.exe not built yet; run scripts\build.bat
+    goto :deploy_done
+)
+
+if not exist "%GAME_DIR%\dx12_host64" mkdir "%GAME_DIR%\dx12_host64"
+copy /Y "%HOST64_SRC%" "%GAME_DIR%\dx12_host64\sw_dx12_host64.exe" >nul
+if errorlevel 1 (
+    echo [ERROR] Failed to copy sw_dx12_host64.exe
+    exit /b 1
+)
+
+set "DXC64_BIN_DIR="
+for /f "delims=" %%D in ('dir /b /ad /on "C:\Program Files (x86)\Windows Kits\10\bin\10.*" 2^>nul') do (
+    if exist "C:\Program Files (x86)\Windows Kits\10\bin\%%D\x64\dxcompiler.dll" (
+        set "DXC64_BIN_DIR=C:\Program Files (x86)\Windows Kits\10\bin\%%D\x64"
+    )
+)
+if defined DXC64_BIN_DIR (
+    copy /Y "%DXC64_BIN_DIR%\dxcompiler.dll" "%GAME_DIR%\dx12_host64\dxcompiler.dll" >nul
+    if exist "%DXC64_BIN_DIR%\dxil.dll" copy /Y "%DXC64_BIN_DIR%\dxil.dll" "%GAME_DIR%\dx12_host64\dxil.dll" >nul
+    echo   Copied 64-bit DX12/DXR host + x64 DXC SM 6.5 runtime to dx12_host64\
+) else (
+    echo   Copied 64-bit DX12/DXR host to dx12_host64\ - x64 DXC not found, using D3DCompile fallback
+)
+
+:deploy_done
 echo === Deploy complete: "%GAME_DIR%\d3d9.dll" ===
 exit /b 0

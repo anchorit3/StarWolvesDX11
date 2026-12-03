@@ -19,15 +19,29 @@ void Config::LoadFromDllModule(void* hModule) {
     GetModuleFileNameA(static_cast<HMODULE>(hModule), modPath, MAX_PATH);
     std::string full(modPath);
     size_t slash = full.find_last_of("\\/");
-    dllDirectory = (slash != std::string::npos) ? full.substr(0, slash + 1) : ".\\";
+    std::string dir = (slash != std::string::npos) ? full.substr(0, slash + 1) : ".\\";
+    LoadFromDirectory(dir);
+}
+
+void Config::LoadFromDirectory(const std::string& directory) {
+    dllDirectory = directory.empty() ? ".\\" : directory;
+    if (dllDirectory.back() != '\\' && dllDirectory.back() != '/') {
+        dllDirectory.push_back('\\');
+    }
 
     std::string iniPath = dllDirectory + "sw_dx11.ini";
 
     char backendBuf[32] = {};
-    GetPrivateProfileStringA("General", "Backend", "DX12", backendBuf, sizeof(backendBuf), iniPath.c_str());
+    GetPrivateProfileStringA("General", "Backend", "DX12_64", backendBuf, sizeof(backendBuf), iniPath.c_str());
     std::string backendStr = backendBuf;
     for (char& c : backendStr) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    backend = (backendStr == "DX11") ? "DX11" : "DX12";
+    if (backendStr == "DX11") {
+        backend = "DX11";
+    } else if (backendStr == "DX12") {
+        backend = "DX12";
+    } else {
+        backend = "DX12_64";
+    }
 
     borderlessWindowed = GetPrivateProfileIntA("General", "BorderlessWindowed", 1, iniPath.c_str()) != 0;
     renderWidth        = static_cast<uint32_t>(GetPrivateProfileIntA("General", "RenderWidth", 0, iniPath.c_str()));

@@ -2,6 +2,7 @@
 #include "ProxyDevice9.h"
 #include "../dx11/DX11Backend.h"
 #include "../dx12/DX12Backend.h"
+#include "../dx12/DX12BridgeBackend.h"
 #include "../config/Config.h"
 #include "../config/Logger.h"
 #include "../hooks/EngineHooks.h"
@@ -276,7 +277,17 @@ HRESULT STDMETHODCALLTYPE ProxyD3D9::CreateDevice(
                 static_cast<uint32_t>(pPP->BackBufferFormat), BehaviorFlags);
 
     std::unique_ptr<IRenderBackend> backend;
-    if (Config::Get().backend == "DX12") {
+    const std::string& desiredBackend = Config::Get().backend;
+    if (desiredBackend == "DX12_64") {
+        auto bridge = std::make_unique<DX12BridgeBackend>();
+        if (bridge->Init(hwnd, physW, physH, virtW, virtH, !useBorderless)) {
+            backend = std::move(bridge);
+        } else {
+            SW_LOG_ERROR("DX12BridgeBackend::Init failed; falling back to 32-bit DX12Backend");
+            bridge->Shutdown();
+        }
+    }
+    if (!backend && (desiredBackend == "DX12_64" || desiredBackend == "DX12")) {
         auto dx12 = std::make_unique<DX12Backend>();
         if (dx12->Init(hwnd, physW, physH, virtW, virtH, !useBorderless)) {
             backend = std::move(dx12);

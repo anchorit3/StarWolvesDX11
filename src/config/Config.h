@@ -6,7 +6,7 @@
 namespace sw {
 
 struct Config {
-    std::string backend = "DX12";
+    std::string backend = "DX12_64";
     bool borderlessWindowed = true;
     uint32_t renderWidth = 0;
     uint32_t renderHeight = 0;
@@ -40,6 +40,7 @@ struct Config {
 
     static Config& Get();
     void LoadFromDllModule(void* hModule);
+    void LoadFromDirectory(const std::string& directory);
     void SaveDisplaySettings() const;
     void SaveHDRSettings() const;
     void SaveLightingSettings() const;

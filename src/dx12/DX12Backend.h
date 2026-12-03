@@ -38,6 +38,20 @@ public:
     bool Resize(uint32_t width, uint32_t height, uint32_t virtualWidth, uint32_t virtualHeight, bool windowed) override;
     void Shutdown() override;
 
+    // Out-of-process 64-bit host mode (Milestone 3B-1)
+    bool InitHeadless(uint32_t width, uint32_t height, uint32_t virtualWidth, uint32_t virtualHeight,
+                      const std::string& compilerDir, HANDLE clientProcessHandle);
+    bool ResizeHeadless(uint32_t width, uint32_t height, uint32_t virtualWidth, uint32_t virtualHeight);
+    void EndFrameHeadless(uint64_t waitClientFenceVal, uint64_t& outHostSignalFenceVal);
+
+    void CreateBufferWithHandle(BufferHandle handle, const BufferDesc& desc, const void* initialData);
+    void CreateTextureWithHandle(TextureHandle handle, const TextureDesc& desc);
+
+    uint32_t GetDxrTier() const { return m_dxrTier; }
+    uint64_t GetClientSharedTexHandle() const { return m_clientSharedTexHandle; }
+    uint64_t GetClientSharedFenceHandle() const { return m_clientSharedFenceHandle; }
+    uint64_t GetSharedTargetGeneration() const { return m_sharedTargetGeneration; }
+
     BufferHandle CreateBuffer(const BufferDesc& desc, const void* initialData) override;
     void UpdateBuffer(BufferHandle handle, uint32_t offset, uint32_t size, const void* data) override;
     void DestroyBuffer(BufferHandle handle) override;
@@ -123,6 +137,12 @@ private:
     UploadAllocation AllocateUpload(uint32_t sizeBytes, uint32_t alignment);
 
     void TransitionResource(ID3D12Resource* res, D3D12_RESOURCE_STATES& curState, D3D12_RESOURCE_STATES newState);
+    bool InitCommon(HWND hwnd, uint32_t width, uint32_t height, uint32_t virtualWidth, uint32_t virtualHeight,
+                    bool windowed, bool headless, const std::string& compilerDir, HANDLE clientProcessHandle);
+    BufferHandle CreateBufferInternal(BufferHandle handle, const BufferDesc& desc, const void* initialData);
+    TextureHandle CreateTextureInternal(TextureHandle handle, const TextureDesc& desc);
+    bool CreateSharedFence();
+    bool CreateSharedOutputTarget(uint32_t width, uint32_t height);
     void CreateBackBufferRTVs();
     bool CreateDefaultWhiteTexture();
     bool CreateSwapChainResources(uint32_t width, uint32_t height);
@@ -144,11 +164,21 @@ private:
     uint32_t m_virtualWidth = 1280;
     uint32_t m_virtualHeight = 720;
     bool m_windowed = true;
+    bool m_headless = false;
     bool m_allowTearing = false;
     uint32_t m_requestedMsaaSamples = 4;
     uint32_t m_msaaSamples = 1;
     uint32_t m_dxrTier = 0; // 0=none, 1=DXR 1.0, 2=DXR 1.1
     std::string m_backendName = "Direct3D 12 (RHI)";
+
+    HANDLE   m_clientProcess = nullptr;
+    uint64_t m_clientSharedTexHandle = 0;
+    uint64_t m_clientSharedFenceHandle = 0;
+    uint64_t m_sharedTargetGeneration = 0;
+    uint64_t m_sharedFenceValue = 0;
+    Microsoft::WRL::ComPtr<ID3D12Fence>    m_sharedFence;
+    Microsoft::WRL::ComPtr<ID3D12Resource> m_sharedOutputTex;
+    D3D12_RESOURCE_STATES                  m_sharedOutputState = D3D12_RESOURCE_STATE_COMMON;
 
     HMODULE m_dxgiMod = nullptr;
     HMODULE m_d3d12Mod = nullptr;

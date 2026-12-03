@@ -256,10 +256,13 @@ void DebugOverlay::Render() {
         }
 
         ImGui::SeparatorText("Display & UI Scaling");
-        static const char* kBackendLabels[] = { "DX12", "DX11" };
-        int backendIdx = (Config::Get().backend == "DX11") ? 1 : 0;
+        static const char* kBackendLabels[] = { "DX12 (64-bit DXR)", "DX12 (32-bit)", "DX11" };
+        static const char* kBackendIds[]    = { "DX12_64", "DX12", "DX11" };
+        int backendIdx = 0;
+        if (Config::Get().backend == "DX12") backendIdx = 1;
+        else if (Config::Get().backend == "DX11") backendIdx = 2;
         if (ImGui::Combo("Backend", &backendIdx, kBackendLabels, IM_ARRAYSIZE(kBackendLabels))) {
-            Config::Get().backend = kBackendLabels[backendIdx];
+            Config::Get().backend = kBackendIds[backendIdx];
             m_backendChangedNotice = true;
             m_savedNotice = false;
         }

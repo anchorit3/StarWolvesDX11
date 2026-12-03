@@ -20,25 +20,39 @@ if not defined VS_PATH (
     exit /b 1
 )
 
-call "%VS_PATH%\VC\Auxiliary\Build\vcvars32.bat"
+call "%VS_PATH%\VC\Auxiliary\Build\vcvarsall.bat" x86
 if errorlevel 1 (
-    echo [ERROR] Failed to initialize vcvars32.bat from "%VS_PATH%"
+    echo [ERROR] Failed to initialize vcvarsall x86 from "%VS_PATH%"
     exit /b 1
 )
 
 echo === Configuring CMake (Win32 x86, %CFG%) ===
 cmake -S "%ROOT%" -B "%ROOT%\build" -A Win32
 if errorlevel 1 (
-    echo [ERROR] CMake configure failed
+    echo [ERROR] CMake configure x86 failed
     exit /b 1
 )
 
-echo === Building StarWolvesDX11 (%CFG%) ===
+echo === Building d3d9.dll (Win32 x86, %CFG%) ===
 cmake --build "%ROOT%\build" --config %CFG% --parallel
 if errorlevel 1 (
-    echo [ERROR] Build failed
+    echo [ERROR] Build x86 failed
     exit /b 1
 )
 
-echo === Build succeeded: %ROOT%\build\d3d9.dll ===
+echo === Configuring CMake (x64 Host, %CFG%) ===
+cmake -S "%ROOT%" -B "%ROOT%\build64" -A x64
+if errorlevel 1 (
+    echo [ERROR] CMake configure x64 failed
+    exit /b 1
+)
+
+echo === Building sw_dx12_host64.exe (x64, %CFG%) ===
+cmake --build "%ROOT%\build64" --config %CFG% --parallel
+if errorlevel 1 (
+    echo [ERROR] Build x64 failed
+    exit /b 1
+)
+
+echo === Build succeeded: "%ROOT%\build\d3d9.dll" and "%ROOT%\build64\sw_dx12_host64.exe" ===
 exit /b 0

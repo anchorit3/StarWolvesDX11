@@ -2,8 +2,10 @@
 #include "../config/Config.h"
 #include "../config/Logger.h"
 
+#if !defined(SW_DX12_HEADLESS_HOST)
 #include <imgui.h>
 #include <imgui_impl_dx12.h>
+#endif
 #include <d3d9.h>
 #include <algorithm>
 #include <cmath>
@@ -340,7 +342,21 @@ void DX12Backend::ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bo
 }
 
 bool DX12Backend::Init(HWND hwnd, uint32_t width, uint32_t height, uint32_t virtualWidth, uint32_t virtualHeight, bool windowed) {
+    return InitCommon(hwnd, width, height, virtualWidth, virtualHeight,
+                      windowed, false, Config::Get().dllDirectory, nullptr);
+}
+
+bool DX12Backend::InitHeadless(uint32_t width, uint32_t height, uint32_t virtualWidth, uint32_t virtualHeight,
+                               const std::string& compilerDir, HANDLE clientProcessHandle) {
+    return InitCommon(nullptr, width, height, virtualWidth, virtualHeight,
+                      false, true, compilerDir, clientProcessHandle);
+}
+
+bool DX12Backend::InitCommon(HWND hwnd, uint32_t width, uint32_t height, uint32_t virtualWidth, uint32_t virtualHeight,
+                             bool windowed, bool headless, const std::string& compilerDir, HANDLE clientProcessHandle) {
     m_hwnd = hwnd;
+    m_headless = headless;
+    m_clientProcess = clientProcessHandle;
     m_width = width > 0 ? width : 1280;
     m_height = height > 0 ? height : 720;
     m_virtualWidth = virtualWidth > 0 ? virtualWidth : m_width;
@@ -406,16 +422,22 @@ bool DX12Backend::Init(HWND hwnd, uint32_t width, uint32_t height, uint32_t virt
 
     // Detect DXR Ray Tracing support
     m_dxrTier = 0;
-    m_backendName = "Direct3D 12 (RHI)";
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 opts5{};
     if (SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &opts5, sizeof(opts5)))) {
         if (opts5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1) {
             m_dxrTier = 2;
-            m_backendName = "Direct3D 12 (RHI, DXR 1.1)";
         } else if (opts5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_0) {
             m_dxrTier = 1;
-            m_backendName = "Direct3D 12 (RHI, DXR 1.0)";
         }
+    }
+    if (m_headless) {
+        m_backendName = (m_dxrTier >= 2) ? "Direct3D 12 x64 Bridge (DXR 1.1)"
+                      : (m_dxrTier == 1) ? "Direct3D 12 x64 Bridge (DXR 1.0)"
+                                         : "Direct3D 12 x64 Bridge (No DXR)";
+    } else {
+        m_backendName = (m_dxrTier >= 2) ? "Direct3D 12 (RHI, DXR 1.1)"
+                      : (m_dxrTier == 1) ? "Direct3D 12 (RHI, DXR 1.0)"
+                                         : "Direct3D 12 (RHI)";
     }
     SW_LOG_INFO("DX12Backend: device created (%s, RaytracingTier=%d)",
                 m_backendName.c_str(), static_cast<int>(opts5.RaytracingTier));
@@ -524,29 +546,35 @@ bool DX12Backend::Init(HWND hwnd, uint32_t width, uint32_t height, uint32_t virt
         return false;
     }
 
-    ApplyWindowMode(m_hwnd, m_width, m_height, m_windowed);
+    if (!m_headless) {
+        ApplyWindowMode(m_hwnd, m_width, m_height, m_windowed);
 
-    DXGI_SWAP_CHAIN_DESC1 scd{};
-    scd.Width = m_width;
-    scd.Height = m_height;
-    scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    scd.SampleDesc.Count = 1;
-    scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    scd.BufferCount = kFrameCount;
-    scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    scd.Scaling = DXGI_SCALING_STRETCH;
-    scd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-    scd.Flags = m_allowTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+        DXGI_SWAP_CHAIN_DESC1 scd{};
+        scd.Width = m_width;
+        scd.Height = m_height;
+        scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        scd.SampleDesc.Count = 1;
+        scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        scd.BufferCount = kFrameCount;
+        scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        scd.Scaling = DXGI_SCALING_STRETCH;
+        scd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        scd.Flags = m_allowTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
 
-    Microsoft::WRL::ComPtr<IDXGISwapChain1> swap1;
-    hr = m_factory->CreateSwapChainForHwnd(m_cmdQueue.Get(), m_hwnd, &scd, nullptr, nullptr, &swap1);
-    if (FAILED(hr) || FAILED(swap1.As(&m_swapChain))) {
-        SW_LOG_ERROR("DX12Backend: CreateSwapChainForHwnd failed (0x%08X)", hr);
-        return false;
+        Microsoft::WRL::ComPtr<IDXGISwapChain1> swap1;
+        hr = m_factory->CreateSwapChainForHwnd(m_cmdQueue.Get(), m_hwnd, &scd, nullptr, nullptr, &swap1);
+        if (FAILED(hr) || FAILED(swap1.As(&m_swapChain))) {
+            SW_LOG_ERROR("DX12Backend: CreateSwapChainForHwnd failed (0x%08X)", hr);
+            return false;
+        }
+        m_factory->MakeWindowAssociation(m_hwnd, DXGI_MWA_NO_ALT_ENTER);
+    } else {
+        if (!CreateSharedFence()) {
+            return false;
+        }
     }
-    m_factory->MakeWindowAssociation(m_hwnd, DXGI_MWA_NO_ALT_ENTER);
 
-    m_compiler.Init(cfg.dllDirectory);
+    m_compiler.Init(compilerDir);
 
     const std::string resolvedShader = cfg.ResolvePath(cfg.shaderPath);
     if (!m_pipeline.Init(m_device.Get(), m_d3d12Mod, m_compiler, m_samplerHeap.Get(), m_samplerDescInc, resolvedShader)) {
@@ -571,9 +599,94 @@ bool DX12Backend::Init(HWND hwnd, uint32_t width, uint32_t height, uint32_t virt
 
     m_lastFrameTime = std::chrono::steady_clock::now();
     const float uiScale = static_cast<float>(m_height) / static_cast<float>(std::max(1u, m_virtualHeight));
-    SW_LOG_INFO("DX12Backend ready (render=%ux%u, virtual=%ux%u, scale=%.2fx, msaa=%ux, tearing=%d, borderless=%d)",
-                m_width, m_height, m_virtualWidth, m_virtualHeight, uiScale, m_msaaSamples,
+    SW_LOG_INFO("DX12Backend ready (headless=%d, render=%ux%u, virtual=%ux%u, scale=%.2fx, msaa=%ux, tearing=%d, borderless=%d)",
+                m_headless ? 1 : 0, m_width, m_height, m_virtualWidth, m_virtualHeight, uiScale, m_msaaSamples,
                 m_allowTearing ? 1 : 0, !m_windowed ? 1 : 0);
+    return true;
+}
+
+bool DX12Backend::CreateSharedFence() {
+    if (!m_device || !m_clientProcess) return false;
+    HRESULT hr = m_device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, __uuidof(ID3D12Fence),
+                                       reinterpret_cast<void**>(m_sharedFence.GetAddressOf()));
+    if (FAILED(hr) || !m_sharedFence) {
+        SW_LOG_ERROR("DX12Backend: CreateFence(SHARED) failed (0x%08X)", hr);
+        return false;
+    }
+
+    HANDLE hostHandle = nullptr;
+    hr = m_device->CreateSharedHandle(m_sharedFence.Get(), nullptr, GENERIC_ALL, nullptr, &hostHandle);
+    if (FAILED(hr) || !hostHandle) {
+        SW_LOG_ERROR("DX12Backend: CreateSharedHandle(fence) failed (0x%08X)", hr);
+        return false;
+    }
+
+    HANDLE clientHandle = nullptr;
+    const BOOL dupOk = DuplicateHandle(GetCurrentProcess(), hostHandle,
+                                       m_clientProcess, &clientHandle,
+                                       0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE);
+    if (!dupOk || !clientHandle) {
+        SW_LOG_ERROR("DX12Backend: DuplicateHandle(fence) failed (%lu)", GetLastError());
+        return false;
+    }
+
+    m_clientSharedFenceHandle = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(clientHandle));
+    SW_LOG_INFO("DX12Backend: Shared fence duplicated to client (clientHandle=0x%llX)",
+                static_cast<unsigned long long>(m_clientSharedFenceHandle));
+    return true;
+}
+
+bool DX12Backend::CreateSharedOutputTarget(uint32_t width, uint32_t height) {
+    if (!m_device || !m_clientProcess || width == 0 || height == 0) return false;
+
+    m_sharedOutputTex.Reset();
+    m_clientSharedTexHandle = 0;
+
+    D3D12_HEAP_PROPERTIES hp{};
+    hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    rd.Width = width;
+    rd.Height = height;
+    rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1;
+    rd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    rd.SampleDesc.Count = 1;
+    rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+
+    m_sharedOutputState = D3D12_RESOURCE_STATE_COMMON;
+    HRESULT hr = m_device->CreateCommittedResource(
+        &hp, D3D12_HEAP_FLAG_SHARED, &rd, m_sharedOutputState, nullptr,
+        __uuidof(ID3D12Resource), reinterpret_cast<void**>(m_sharedOutputTex.GetAddressOf()));
+    if (FAILED(hr) || !m_sharedOutputTex) {
+        SW_LOG_ERROR("DX12Backend: CreateCommittedResource(sharedOutput %ux%u) failed (0x%08X)", width, height, hr);
+        return false;
+    }
+
+    m_device->CreateRenderTargetView(m_sharedOutputTex.Get(), nullptr, GetRtvCpu(0));
+
+    HANDLE hostHandle = nullptr;
+    hr = m_device->CreateSharedHandle(m_sharedOutputTex.Get(), nullptr, GENERIC_ALL, nullptr, &hostHandle);
+    if (FAILED(hr) || !hostHandle) {
+        SW_LOG_ERROR("DX12Backend: CreateSharedHandle(outputTex) failed (0x%08X)", hr);
+        return false;
+    }
+
+    HANDLE clientHandle = nullptr;
+    const BOOL dupOk = DuplicateHandle(GetCurrentProcess(), hostHandle,
+                                       m_clientProcess, &clientHandle,
+                                       0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE);
+    if (!dupOk || !clientHandle) {
+        SW_LOG_ERROR("DX12Backend: DuplicateHandle(outputTex) failed (%lu)", GetLastError());
+        return false;
+    }
+
+    m_clientSharedTexHandle = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(clientHandle));
+    ++m_sharedTargetGeneration;
+    SW_LOG_INFO("DX12Backend: Shared output target created (%ux%u, gen=%llu, clientHandle=0x%llX)",
+                width, height, static_cast<unsigned long long>(m_sharedTargetGeneration),
+                static_cast<unsigned long long>(m_clientSharedTexHandle));
     return true;
 }
 
@@ -763,7 +876,13 @@ bool DX12Backend::RecreateSceneTargets(uint32_t width, uint32_t height) {
 }
 
 bool DX12Backend::CreateSwapChainResources(uint32_t width, uint32_t height) {
-    CreateBackBufferRTVs();
+    if (m_headless) {
+        if (!CreateSharedOutputTarget(width, height)) {
+            return false;
+        }
+    } else {
+        CreateBackBufferRTVs();
+    }
     if (!RecreateSceneTargets(width, height)) {
         return false;
     }
@@ -773,6 +892,35 @@ bool DX12Backend::CreateSwapChainResources(uint32_t width, uint32_t height) {
     m_stats.width = width;
     m_stats.height = height;
     return true;
+}
+
+bool DX12Backend::ResizeHeadless(uint32_t width, uint32_t height, uint32_t virtualWidth, uint32_t virtualHeight) {
+    if (!m_headless || width == 0 || height == 0) return false;
+
+    if (m_cmdListOpen && m_cmdList && m_cmdQueue) {
+        m_cmdList->Close();
+        m_cmdListOpen = false;
+        ID3D12CommandList* lists[] = { m_cmdList.Get() };
+        m_cmdQueue->ExecuteCommandLists(1, lists);
+    }
+    WaitForGpu();
+
+    m_width = width;
+    m_height = height;
+    m_virtualWidth = virtualWidth > 0 ? virtualWidth : m_width;
+    m_virtualHeight = virtualHeight > 0 ? virtualHeight : m_height;
+    m_stats.virtualWidth = m_virtualWidth;
+    m_stats.virtualHeight = m_virtualHeight;
+    m_stats.borderless = true;
+
+    m_sharedOutputTex.Reset();
+    m_hdrMsaaTex.Reset();
+    m_hdrTex.Reset();
+    m_depthTex.Reset();
+
+    const bool ok = CreateSwapChainResources(width, height);
+    EnsureCommandListOpen();
+    return ok;
 }
 
 bool DX12Backend::Resize(uint32_t width, uint32_t height, uint32_t virtualWidth, uint32_t virtualHeight, bool windowed) {
@@ -837,6 +985,8 @@ void DX12Backend::Shutdown() {
     m_depthTex.Reset();
     m_hdrMsaaTex.Reset();
     m_hdrTex.Reset();
+    m_sharedOutputTex.Reset();
+    m_sharedFence.Reset();
     m_whiteTex.Reset();
     for (auto& bb : m_backBuffers) bb.Reset();
     for (auto& fc : m_frames) {
@@ -865,7 +1015,16 @@ void DX12Backend::Shutdown() {
 }
 
 BufferHandle DX12Backend::CreateBuffer(const BufferDesc& desc, const void* initialData) {
-    if (!m_device || desc.sizeBytes == 0) return 0;
+    return CreateBufferInternal(m_nextHandle++, desc, initialData);
+}
+
+void DX12Backend::CreateBufferWithHandle(BufferHandle handle, const BufferDesc& desc, const void* initialData) {
+    if (handle >= m_nextHandle) m_nextHandle = handle + 1;
+    CreateBufferInternal(handle, desc, initialData);
+}
+
+BufferHandle DX12Backend::CreateBufferInternal(BufferHandle handle, const BufferDesc& desc, const void* initialData) {
+    if (!m_device || handle == 0 || desc.sizeBytes == 0) return 0;
 
     GPUBuffer gb{};
     gb.desc = desc;
@@ -907,9 +1066,8 @@ BufferHandle DX12Backend::CreateBuffer(const BufferDesc& desc, const void* initi
         }
     }
 
-    BufferHandle h = m_nextHandle++;
-    m_buffers.emplace(h, std::move(gb));
-    return h;
+    m_buffers.emplace(handle, std::move(gb));
+    return handle;
 }
 
 void DX12Backend::UpdateBuffer(BufferHandle handle, uint32_t offset, uint32_t size, const void* data) {
@@ -947,7 +1105,16 @@ void DX12Backend::DestroyBuffer(BufferHandle handle) {
 }
 
 TextureHandle DX12Backend::CreateTexture(const TextureDesc& desc) {
-    if (!m_device || desc.width == 0 || desc.height == 0) return 0;
+    return CreateTextureInternal(m_nextHandle++, desc);
+}
+
+void DX12Backend::CreateTextureWithHandle(TextureHandle handle, const TextureDesc& desc) {
+    if (handle >= m_nextHandle) m_nextHandle = handle + 1;
+    CreateTextureInternal(handle, desc);
+}
+
+TextureHandle DX12Backend::CreateTextureInternal(TextureHandle handle, const TextureDesc& desc) {
+    if (!m_device || handle == 0 || desc.width == 0 || desc.height == 0) return 0;
 
     uint32_t srvSlot = 0;
     {
@@ -993,10 +1160,9 @@ TextureHandle DX12Backend::CreateTexture(const TextureDesc& desc) {
     srvDesc.Texture2D.MipLevels = rd.MipLevels;
     m_device->CreateShaderResourceView(tex.Get(), &srvDesc, GetSrvCpu(srvSlot));
 
-    TextureHandle h = m_nextHandle++;
     std::lock_guard<std::mutex> lock(m_texMutex);
-    m_textures.emplace(h, GPUTexture{desc, rd.Format, std::move(tex), initState, srvSlot});
-    return h;
+    m_textures.emplace(handle, GPUTexture{desc, rd.Format, std::move(tex), initState, srvSlot});
+    return handle;
 }
 
 void DX12Backend::UpdateTextureMip(TextureHandle handle, uint32_t mip, const void* data, uint32_t rowPitch) {
@@ -1108,6 +1274,9 @@ D3D12_CPU_DESCRIPTOR_HANDLE DX12Backend::GetSceneRTV() const {
         }
         return GetRtvCpu(2);
     }
+    if (m_headless) {
+        return GetRtvCpu(0);
+    }
     const uint32_t bbIdx = m_swapChain ? m_swapChain->GetCurrentBackBufferIndex() : 0u;
     return GetRtvCpu(bbIdx);
 }
@@ -1120,6 +1289,8 @@ void DX12Backend::EnsureSceneTargetRenderable() {
         } else {
             TransitionResource(m_hdrTex.Get(), m_hdrState, D3D12_RESOURCE_STATE_RENDER_TARGET);
         }
+    } else if (m_headless && m_sharedOutputTex) {
+        TransitionResource(m_sharedOutputTex.Get(), m_sharedOutputState, D3D12_RESOURCE_STATE_RENDER_TARGET);
     } else if (m_swapChain) {
         const uint32_t bbIdx = m_swapChain->GetCurrentBackBufferIndex();
         TransitionResource(m_backBuffers[bbIdx].Get(), m_backBufferStates[bbIdx], D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -1522,6 +1693,79 @@ void DX12Backend::EndFrameAndPresent(const std::function<void()>& overlayCallbac
     }
 }
 
+void DX12Backend::EndFrameHeadless(uint64_t waitClientFenceVal, uint64_t& outHostSignalFenceVal) {
+    outHostSignalFenceVal = 0;
+    if (!m_headless || !m_sharedOutputTex) return;
+
+    EnsureCommandListOpen();
+
+    if (waitClientFenceVal > 0 && m_sharedFence) {
+        m_cmdQueue->Wait(m_sharedFence.Get(), waitClientFenceVal);
+    }
+
+    const D3D12_CPU_DESCRIPTOR_HANDLE outRtv = GetRtvCpu(0);
+    if (m_postProcess.IsReady() && m_hdrTex) {
+        if (m_msaaSamples > 1 && m_hdrMsaaTex) {
+            TransitionResource(m_hdrMsaaTex.Get(), m_hdrMsaaState, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
+            TransitionResource(m_hdrTex.Get(),     m_hdrState,     D3D12_RESOURCE_STATE_RESOLVE_DEST);
+            m_cmdList->ResolveSubresource(m_hdrTex.Get(), 0, m_hdrMsaaTex.Get(), 0, DXGI_FORMAT_R16G16B16A16_FLOAT);
+            TransitionResource(m_hdrTex.Get(),     m_hdrState,     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        } else {
+            TransitionResource(m_hdrTex.Get(), m_hdrState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        }
+
+        TransitionResource(m_sharedOutputTex.Get(), m_sharedOutputState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        ID3D12DescriptorHeap* heaps[1] = { m_srvHeap.Get() };
+        m_cmdList->SetDescriptorHeaps(1, heaps);
+        m_postProcess.Execute(m_cmdList.Get(), GetSrvGpu(kSlotHdrSrv), outRtv, m_width, m_height, m_overrides);
+    }
+
+    TransitionResource(m_sharedOutputTex.Get(), m_sharedOutputState, D3D12_RESOURCE_STATE_COMMON);
+
+    m_cmdList->Close();
+    m_cmdListOpen = false;
+    ID3D12CommandList* lists[] = { m_cmdList.Get() };
+    m_cmdQueue->ExecuteCommandLists(1, lists);
+
+    m_frames[m_frameIdx].fenceValue = ++m_fenceValue;
+    m_cmdQueue->Signal(m_fence.Get(), m_fenceValue);
+
+    if (m_sharedFence) {
+        const uint64_t base = (waitClientFenceVal > m_sharedFenceValue) ? waitClientFenceVal : m_sharedFenceValue;
+        m_sharedFenceValue = base + 1;
+        outHostSignalFenceVal = m_sharedFenceValue;
+        m_cmdQueue->Signal(m_sharedFence.Get(), m_sharedFenceValue);
+    }
+
+    m_frameIdx = (m_frameIdx + 1) % kFrameCount;
+    m_totalFrames++;
+    ++m_uploadEpoch;
+
+    if (m_overrides.msaaSamples != m_requestedMsaaSamples) {
+        WaitForGpu();
+        RecreateSceneTargets(m_width, m_height);
+    }
+
+    EnsureCommandListOpen();
+
+    auto now = std::chrono::steady_clock::now();
+    float dt = std::chrono::duration<float>(now - m_lastFrameTime).count();
+    m_lastFrameTime = now;
+    m_fpsAccum += dt;
+    m_fpsFrames++;
+    if (m_fpsAccum >= 0.25f) {
+        m_stats.fps = static_cast<float>(m_fpsFrames) / m_fpsAccum;
+        m_stats.frameMs = (m_fpsAccum / static_cast<float>(m_fpsFrames)) * 1000.0f;
+        m_fpsAccum = 0.0f;
+        m_fpsFrames = 0;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_texMutex);
+        m_stats.activeTextureCount = static_cast<uint32_t>(m_textures.size());
+    }
+}
+
 FrameStats DX12Backend::GetStats() const {
     return m_stats;
 }
@@ -1540,6 +1784,9 @@ std::vector<TextureInfoEntry> DX12Backend::GetTextureList() const {
 }
 
 bool DX12Backend::InitImGui() {
+#if defined(SW_DX12_HEADLESS_HOST)
+    return false;
+#else
     if (!m_device || !m_cmdQueue || !m_srvHeap) return false;
     ImGui_ImplDX12_InitInfo info{};
     info.Device = m_device.Get();
@@ -1560,26 +1807,35 @@ bool DX12Backend::InitImGui() {
 
     m_imguiInitialized = ImGui_ImplDX12_Init(&info);
     return m_imguiInitialized;
+#endif
 }
 
 void DX12Backend::ShutdownImGui() {
+#if !defined(SW_DX12_HEADLESS_HOST)
     if (m_imguiInitialized) {
         WaitForGpu();
         ImGui_ImplDX12_Shutdown();
         m_imguiInitialized = false;
     }
+#endif
 }
 
 void DX12Backend::BeginImGuiFrame() {
+#if !defined(SW_DX12_HEADLESS_HOST)
     if (m_imguiInitialized) {
         ImGui_ImplDX12_NewFrame();
     }
+#endif
 }
 
 void DX12Backend::RenderImGuiDrawData(void* drawData) {
+#if !defined(SW_DX12_HEADLESS_HOST)
     if (m_imguiInitialized && drawData && m_cmdList) {
         ImGui_ImplDX12_RenderDrawData(static_cast<ImDrawData*>(drawData), m_cmdList.Get());
     }
+#else
+    (void)drawData;
+#endif
 }
 
 } // namespace sw
