@@ -68,5 +68,19 @@ if not exist "%GAME_DIR%\sw_dx11.ini" (
     echo   Preserved existing sw_dx11.ini
 )
 
+set "DXC_BIN_DIR="
+for /f "delims=" %%D in ('dir /b /ad /on "C:\Program Files (x86)\Windows Kits\10\bin\10.*" 2^>nul') do (
+    if exist "C:\Program Files (x86)\Windows Kits\10\bin\%%D\x86\dxcompiler.dll" (
+        set "DXC_BIN_DIR=C:\Program Files (x86)\Windows Kits\10\bin\%%D\x86"
+    )
+)
+if defined DXC_BIN_DIR (
+    copy /Y "%DXC_BIN_DIR%\dxcompiler.dll" "%GAME_DIR%\dxcompiler.dll" >nul
+    if exist "%DXC_BIN_DIR%\dxil.dll" copy /Y "%DXC_BIN_DIR%\dxil.dll" "%GAME_DIR%\dxil.dll" >nul
+    echo   Copied x86 DXC SM 6.5 runtime from "%DXC_BIN_DIR%"
+) else (
+    echo   [INFO] x86 dxcompiler.dll not found in Windows Kits; DX12 will use D3DCompile SM 5.0 fallback
+)
+
 echo === Deploy complete: "%GAME_DIR%\d3d9.dll" ===
 exit /b 0

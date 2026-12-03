@@ -49,6 +49,11 @@ public:
     void* GetNativeContext() const override { return m_context.Get(); }
     HWND  GetHWND() const override { return m_hwnd; }
 
+    bool InitImGui() override;
+    void ShutdownImGui() override;
+    void BeginImGuiFrame() override;
+    void RenderImGuiDrawData(void* drawData) override;
+
     static bool QueryAdapterModes(std::vector<std::pair<uint32_t, uint32_t>>& outModes, std::string& outAdapterDesc);
 
 private:

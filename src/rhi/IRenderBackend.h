@@ -275,6 +275,12 @@ public:
     virtual void* GetNativeDevice() const = 0;
     virtual void* GetNativeContext() const = 0;
     virtual HWND  GetHWND() const = 0;
+
+    // Backend-agnostic ImGui lifecycle
+    virtual bool InitImGui() = 0;
+    virtual void ShutdownImGui() = 0;
+    virtual void BeginImGuiFrame() = 0;
+    virtual void RenderImGuiDrawData(void* drawData) = 0;
 };
 
 } // namespace sw

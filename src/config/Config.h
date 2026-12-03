@@ -6,6 +6,7 @@
 namespace sw {
 
 struct Config {
+    std::string backend = "DX12";
     bool borderlessWindowed = true;
     uint32_t renderWidth = 0;
     uint32_t renderHeight = 0;

@@ -34,6 +34,7 @@ add_library(imgui STATIC
     "${imgui_SOURCE_DIR}/imgui_demo.cpp"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp"
 )
 target_include_directories(imgui PUBLIC
     "${imgui_SOURCE_DIR}"
@@ -68,6 +69,10 @@ add_library(d3d9 SHARED
     src/dx11/DX11Pipeline.cpp
     src/dx11/DX11PostProcess.cpp
     src/dx11/DX11Backend.cpp
+    src/dx12/DX12ShaderCompiler.cpp
+    src/dx12/DX12Pipeline.cpp
+    src/dx12/DX12PostProcess.cpp
+    src/dx12/DX12Backend.cpp
     src/d3d9/ProxyD3D9.cpp
     src/d3d9/ProxyBuffers9.cpp
     src/d3d9/ProxyTexture9.cpp

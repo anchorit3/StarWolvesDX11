@@ -1,6 +1,7 @@
 #include "ProxyD3D9.h"
 #include "ProxyDevice9.h"
 #include "../dx11/DX11Backend.h"
+#include "../dx12/DX12Backend.h"
 #include "../config/Config.h"
 #include "../config/Logger.h"
 #include "../hooks/EngineHooks.h"
@@ -270,18 +271,31 @@ HRESULT STDMETHODCALLTYPE ProxyD3D9::CreateDevice(
     pPP->Windowed = useBorderless ? FALSE : TRUE;
     EngineHooks::SetActiveDisplayState(physW, physH, useBorderless);
 
-    SW_LOG_INFO("IDirect3D9::CreateDevice hwnd=%p render=%ux%u virtual=%ux%u borderless=%d fmt=%u flags=0x%08X",
-                hwnd, physW, physH, virtW, virtH, useBorderless ? 1 : 0,
+    SW_LOG_INFO("IDirect3D9::CreateDevice hwnd=%p backend=%s render=%ux%u virtual=%ux%u borderless=%d fmt=%u flags=0x%08X",
+                hwnd, Config::Get().backend.c_str(), physW, physH, virtW, virtH, useBorderless ? 1 : 0,
                 static_cast<uint32_t>(pPP->BackBufferFormat), BehaviorFlags);
 
-    auto backend = std::make_unique<DX11Backend>();
-    if (!backend->Init(hwnd, physW, physH, virtW, virtH, !useBorderless)) {
-        SW_LOG_ERROR("DX11Backend::Init failed during CreateDevice");
-        return D3DERR_NOTAVAILABLE;
+    std::unique_ptr<IRenderBackend> backend;
+    if (Config::Get().backend == "DX12") {
+        auto dx12 = std::make_unique<DX12Backend>();
+        if (dx12->Init(hwnd, physW, physH, virtW, virtH, !useBorderless)) {
+            backend = std::move(dx12);
+        } else {
+            SW_LOG_ERROR("DX12Backend::Init failed; falling back to DX11Backend");
+            dx12->Shutdown();
+        }
+    }
+    if (!backend) {
+        auto dx11 = std::make_unique<DX11Backend>();
+        if (!dx11->Init(hwnd, physW, physH, virtW, virtH, !useBorderless)) {
+            SW_LOG_ERROR("DX11Backend::Init failed during CreateDevice");
+            return D3DERR_NOTAVAILABLE;
+        }
+        backend = std::move(dx11);
     }
 
-    const unsigned int postDx11Cw = _control87(0, 0);
-    SW_LOG_INFO("x87 FPU CW before DX11=0x%08X after DX11=0x%08X", origFpuCw, postDx11Cw);
+    const unsigned int postBackendCw = _control87(0, 0);
+    SW_LOG_INFO("x87 FPU CW before backend=0x%08X after backend=0x%08X", origFpuCw, postBackendCw);
 
     auto* dev = new ProxyDevice9(this, std::move(backend), hwnd, BehaviorFlags, origFpuCw, *pPP);
     *ppReturnedDeviceInterface = dev;

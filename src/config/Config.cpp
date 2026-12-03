@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -21,6 +22,12 @@ void Config::LoadFromDllModule(void* hModule) {
     dllDirectory = (slash != std::string::npos) ? full.substr(0, slash + 1) : ".\\";
 
     std::string iniPath = dllDirectory + "sw_dx11.ini";
+
+    char backendBuf[32] = {};
+    GetPrivateProfileStringA("General", "Backend", "DX12", backendBuf, sizeof(backendBuf), iniPath.c_str());
+    std::string backendStr = backendBuf;
+    for (char& c : backendStr) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    backend = (backendStr == "DX11") ? "DX11" : "DX12";
 
     borderlessWindowed = GetPrivateProfileIntA("General", "BorderlessWindowed", 1, iniPath.c_str()) != 0;
     renderWidth        = static_cast<uint32_t>(GetPrivateProfileIntA("General", "RenderWidth", 0, iniPath.c_str()));
@@ -138,6 +145,7 @@ void Config::SaveDisplaySettings() const {
     const std::string iniPath = dllDirectory + "sw_dx11.ini";
     char buf[64] = {};
 
+    WritePrivateProfileStringA("General", "Backend", backend.c_str(), iniPath.c_str());
     WritePrivateProfileStringA("General", "BorderlessWindowed", borderlessWindowed ? "1" : "0", iniPath.c_str());
 
     std::snprintf(buf, sizeof(buf), "%u", renderWidth);

@@ -5,8 +5,6 @@
 
 #include <imgui.h>
 #include <imgui_impl_win32.h>
-#include <imgui_impl_dx11.h>
-#include <d3d11.h>
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
@@ -109,10 +107,6 @@ bool DebugOverlay::Init(HWND hwnd, IRenderBackend* backend) {
     m_hwnd = hwnd;
     m_backend = backend;
 
-    auto* dev = static_cast<ID3D11Device*>(m_backend->GetNativeDevice());
-    auto* ctx = static_cast<ID3D11DeviceContext*>(m_backend->GetNativeContext());
-    if (!dev || !ctx) return false;
-
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -147,8 +141,8 @@ bool DebugOverlay::Init(HWND hwnd, IRenderBackend* backend) {
         ImGui::DestroyContext();
         return false;
     }
-    if (!ImGui_ImplDX11_Init(dev, ctx)) {
-        SW_LOG_ERROR("ImGui_ImplDX11_Init failed");
+    if (!m_backend->InitImGui()) {
+        SW_LOG_ERROR("Backend InitImGui failed");
         ImGui_ImplWin32_Shutdown();
         ImGui::DestroyContext();
         return false;
@@ -172,7 +166,9 @@ void DebugOverlay::Shutdown() {
     if (g_overlayInstance == this) {
         g_overlayInstance = nullptr;
     }
-    ImGui_ImplDX11_Shutdown();
+    if (m_backend) {
+        m_backend->ShutdownImGui();
+    }
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
     m_initialized = false;
@@ -181,7 +177,7 @@ void DebugOverlay::Shutdown() {
 void DebugOverlay::Render() {
     if (!m_initialized || !m_visible || !m_backend) return;
 
-    ImGui_ImplDX11_NewFrame();
+    m_backend->BeginImGuiFrame();
     ImGui_ImplWin32_NewFrame();
 
     const FrameStats stats = m_backend->GetStats();
@@ -260,6 +256,17 @@ void DebugOverlay::Render() {
         }
 
         ImGui::SeparatorText("Display & UI Scaling");
+        static const char* kBackendLabels[] = { "DX12", "DX11" };
+        int backendIdx = (Config::Get().backend == "DX11") ? 1 : 0;
+        if (ImGui::Combo("Backend", &backendIdx, kBackendLabels, IM_ARRAYSIZE(kBackendLabels))) {
+            Config::Get().backend = kBackendLabels[backendIdx];
+            m_backendChangedNotice = true;
+            m_savedNotice = false;
+        }
+        if (m_backendChangedNotice) {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Restart game after switching backend");
+        }
         static const char* kScaleLabels[] = {
             "Auto (1080p ref)", "1.0x (Native)", "1.5x", "2.0x", "2.5x", "3.0x"
         };
@@ -445,7 +452,7 @@ void DebugOverlay::Render() {
     m_wantCaptureMouse = m_visible && shiftHeld && (io.WantCaptureMouse || ImGui::IsAnyItemActive());
 
     ImGui::Render();
-    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    m_backend->RenderImGuiDrawData(ImGui::GetDrawData());
 }
 
 } // namespace sw

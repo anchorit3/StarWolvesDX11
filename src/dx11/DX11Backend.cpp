@@ -2,6 +2,8 @@
 #include "../config/Config.h"
 #include "../config/Logger.h"
 
+#include <imgui.h>
+#include <imgui_impl_dx11.h>
 #include <Windows.h>
 #include <algorithm>
 #include <cstring>
@@ -902,6 +904,25 @@ void DX11Backend::EndFrameAndPresent(const std::function<void()>& overlayCallbac
     {
         std::lock_guard<std::mutex> lock(m_texMutex);
         m_stats.activeTextureCount = static_cast<uint32_t>(m_textures.size());
+    }
+}
+
+bool DX11Backend::InitImGui() {
+    if (!m_device || !m_context) return false;
+    return ImGui_ImplDX11_Init(m_device.Get(), m_context.Get());
+}
+
+void DX11Backend::ShutdownImGui() {
+    ImGui_ImplDX11_Shutdown();
+}
+
+void DX11Backend::BeginImGuiFrame() {
+    ImGui_ImplDX11_NewFrame();
+}
+
+void DX11Backend::RenderImGuiDrawData(void* drawData) {
+    if (drawData) {
+        ImGui_ImplDX11_RenderDrawData(static_cast<ImDrawData*>(drawData));
     }
 }
 
