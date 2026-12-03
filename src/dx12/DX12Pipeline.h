@@ -21,9 +21,11 @@ public:
               DX12ShaderCompiler& compiler,
               ID3D12DescriptorHeap* samplerHeap,
               uint32_t samplerDescInc,
-              const std::string& shaderPath);
+              const std::string& shaderPath,
+              bool enableDxr = false);
     void Shutdown();
 
+    bool IsDxrEnabled() const { return m_dxrEnabled; }
     ID3D12RootSignature* GetRootSignature() const { return m_rootSig.Get(); }
     D3D12_VERTEX_BUFFER_VIEW GetDefaultAttrVBV() const;
 
@@ -48,7 +50,8 @@ public:
                                     float vpMaxZ,
                                     void* outTransform,
                                     void* outLighting,
-                                    void* outPixel);
+                                    void* outPixel,
+                                    bool isFullViewport = true);
 
 private:
     struct PSOKey {
@@ -79,6 +82,7 @@ private:
     ID3D12DescriptorHeap* m_samplerHeap = nullptr;
     uint32_t              m_samplerDescInc = 0;
     uint32_t              m_nextSamplerSlot = 0;
+    bool                  m_dxrEnabled = false;
 
     std::vector<uint8_t> m_vsBytecode;
     std::vector<uint8_t> m_psBytecode;

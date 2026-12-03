@@ -106,6 +106,32 @@ void Config::LoadFromDirectory(const std::string& directory) {
 
     GetPrivateProfileStringA("Lighting", "MicroBumpStrength", "0.30", floatBuf, sizeof(floatBuf), iniPath.c_str());
     microBumpStrength = std::strtof(floatBuf, nullptr);
+
+    rtEnabled       = GetPrivateProfileIntA("RayTracing", "EnableRT", 1, iniPath.c_str()) != 0;
+    rtShadows       = GetPrivateProfileIntA("RayTracing", "RTShadows", 1, iniPath.c_str()) != 0;
+    rtAO            = GetPrivateProfileIntA("RayTracing", "RTAO", 1, iniPath.c_str()) != 0;
+    rtReflections   = GetPrivateProfileIntA("RayTracing", "RTReflections", 1, iniPath.c_str()) != 0;
+    rtDynamicLights = GetPrivateProfileIntA("RayTracing", "RTDynamicLights", 1, iniPath.c_str()) != 0;
+    rtShadowSamples = std::clamp(static_cast<int32_t>(GetPrivateProfileIntA("RayTracing", "RTShadowSamples", 2, iniPath.c_str())), 1, 4);
+    rtAOSamples     = std::clamp(static_cast<int32_t>(GetPrivateProfileIntA("RayTracing", "RTAOSamples", 2, iniPath.c_str())), 1, 8);
+
+    GetPrivateProfileStringA("RayTracing", "RTShadowStrength", "0.85", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    rtShadowStrength = std::strtof(floatBuf, nullptr);
+
+    GetPrivateProfileStringA("RayTracing", "RTShadowSoftness", "0.025", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    rtShadowSoftness = std::strtof(floatBuf, nullptr);
+
+    GetPrivateProfileStringA("RayTracing", "RTAOStrength", "0.65", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    rtAOStrength = std::strtof(floatBuf, nullptr);
+
+    GetPrivateProfileStringA("RayTracing", "RTAORadius", "15.0", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    rtAORadius = std::strtof(floatBuf, nullptr);
+
+    GetPrivateProfileStringA("RayTracing", "RTReflectionStrength", "0.55", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    rtReflectionStrength = std::strtof(floatBuf, nullptr);
+
+    GetPrivateProfileStringA("RayTracing", "RTDynLightStrength", "1.00", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    rtDynLightStrength = std::strtof(floatBuf, nullptr);
 }
 
 void Config::SaveHDRSettings() const {
@@ -153,6 +179,41 @@ void Config::SaveLightingSettings() const {
 
     std::snprintf(buf, sizeof(buf), "%.2f", microBumpStrength);
     WritePrivateProfileStringA("Lighting", "MicroBumpStrength", buf, iniPath.c_str());
+}
+
+void Config::SaveRTSettings() const {
+    const std::string iniPath = dllDirectory + "sw_dx11.ini";
+    char buf[64] = {};
+
+    WritePrivateProfileStringA("RayTracing", "EnableRT", rtEnabled ? "1" : "0", iniPath.c_str());
+    WritePrivateProfileStringA("RayTracing", "RTShadows", rtShadows ? "1" : "0", iniPath.c_str());
+    WritePrivateProfileStringA("RayTracing", "RTAO", rtAO ? "1" : "0", iniPath.c_str());
+    WritePrivateProfileStringA("RayTracing", "RTReflections", rtReflections ? "1" : "0", iniPath.c_str());
+    WritePrivateProfileStringA("RayTracing", "RTDynamicLights", rtDynamicLights ? "1" : "0", iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%d", rtShadowSamples);
+    WritePrivateProfileStringA("RayTracing", "RTShadowSamples", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%d", rtAOSamples);
+    WritePrivateProfileStringA("RayTracing", "RTAOSamples", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.2f", rtShadowStrength);
+    WritePrivateProfileStringA("RayTracing", "RTShadowStrength", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.3f", rtShadowSoftness);
+    WritePrivateProfileStringA("RayTracing", "RTShadowSoftness", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.2f", rtAOStrength);
+    WritePrivateProfileStringA("RayTracing", "RTAOStrength", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.1f", rtAORadius);
+    WritePrivateProfileStringA("RayTracing", "RTAORadius", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.2f", rtReflectionStrength);
+    WritePrivateProfileStringA("RayTracing", "RTReflectionStrength", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.2f", rtDynLightStrength);
+    WritePrivateProfileStringA("RayTracing", "RTDynLightStrength", buf, iniPath.c_str());
 }
 
 void Config::SaveDisplaySettings() const {

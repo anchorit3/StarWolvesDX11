@@ -69,6 +69,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/dx12/DX12ShaderCompiler.cpp
         src/dx12/DX12Pipeline.cpp
         src/dx12/DX12PostProcess.cpp
+        src/dx12/DX12RayTracing.cpp
         src/dx12/DX12Backend.cpp
         src/dx12/DX12BridgeBackend.cpp
         src/d3d9/ProxyD3D9.cpp
@@ -117,6 +118,7 @@ elseif(CMAKE_SIZEOF_VOID_P EQUAL 8)
         src/dx12/DX12ShaderCompiler.cpp
         src/dx12/DX12Pipeline.cpp
         src/dx12/DX12PostProcess.cpp
+        src/dx12/DX12RayTracing.cpp
         src/dx12/DX12Backend.cpp
     )
 

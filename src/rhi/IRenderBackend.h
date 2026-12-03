@@ -202,6 +202,10 @@ struct FrameStats {
     uint32_t trianglesUI = 0;
     uint32_t activeTextureCount = 0;
     uint32_t msaaSamples = 1;
+    uint32_t dxrTier = 0;
+    uint32_t rtBlasCount = 0;
+    uint32_t rtTlasInstances = 0;
+    uint32_t rtDynamicLights = 0;
 };
 
 struct DebugOverrides {
@@ -229,6 +233,21 @@ struct DebugOverrides {
     float rimStrength = 0.28f;
     float rimPower = 3.50f;
     float microBumpStrength = 0.30f;
+
+    bool rtEnabled = true;
+    bool rtShadows = true;
+    bool rtAO = true;
+    bool rtReflections = true;
+    bool rtDynamicLights = true;
+    int32_t rtShadowSamples = 2;
+    int32_t rtAOSamples = 2;
+    int32_t rtDebugView = 0; // 0=Off, 1=Shadows, 2=RTAO, 3=Reflections, 4=RT Dyn Lights
+    float rtShadowStrength = 0.85f;
+    float rtShadowSoftness = 0.025f;
+    float rtAOStrength = 0.65f;
+    float rtAORadius = 15.0f;
+    float rtReflectionStrength = 0.55f;
+    float rtDynLightStrength = 1.00f;
 };
 
 struct TextureInfoEntry {

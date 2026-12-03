@@ -149,6 +149,109 @@ uint32_t AlignUp(uint32_t value, uint32_t alignment) {
     return (value + alignment - 1u) & ~(alignment - 1u);
 }
 
+Float4 ExtractCameraWorldPos(const Matrix4x4& view) {
+    const float tx = view.m[3][0];
+    const float ty = view.m[3][1];
+    const float tz = view.m[3][2];
+    return {
+        -(tx * view.m[0][0] + ty * view.m[0][1] + tz * view.m[0][2]),
+        -(tx * view.m[1][0] + ty * view.m[1][1] + tz * view.m[1][2]),
+        -(tx * view.m[2][0] + ty * view.m[2][1] + tz * view.m[2][2]),
+        1.0f
+    };
+}
+
+Float4 MulPointWorld(float x, float y, float z, const Matrix4x4& w) {
+    return {
+        x * w.m[0][0] + y * w.m[1][0] + z * w.m[2][0] + w.m[3][0],
+        x * w.m[0][1] + y * w.m[1][1] + z * w.m[2][1] + w.m[3][1],
+        x * w.m[0][2] + y * w.m[1][2] + z * w.m[2][2] + w.m[3][2],
+        1.0f
+    };
+}
+
+int32_t GetDiffuseOffsetForFVF(uint32_t fvf) {
+    if ((fvf & D3DFVF_DIFFUSE) == 0) return -1;
+    const uint32_t posMask = fvf & D3DFVF_POSITION_MASK;
+    uint32_t off = 0;
+    if (posMask == D3DFVF_XYZRHW) {
+        off = 16;
+    } else if (posMask == D3DFVF_XYZ) {
+        off = 12;
+    } else if (posMask >= D3DFVF_XYZB1 && posMask <= D3DFVF_XYZB5) {
+        const uint32_t numWeights = ((posMask - D3DFVF_XYZB1) >> 1) + 1;
+        off = 12 + numWeights * 4;
+    } else {
+        return -1;
+    }
+    if (fvf & D3DFVF_NORMAL) off += 12;
+    if (fvf & D3DFVF_PSIZE) off += 4;
+    return static_cast<int32_t>(off);
+}
+
+void UnpackRGB565(uint16_t c, float& r, float& g, float& b) {
+    r = static_cast<float>((c >> 11) & 0x1F) / 31.0f;
+    g = static_cast<float>((c >> 5) & 0x3F) / 63.0f;
+    b = static_cast<float>(c & 0x1F) / 31.0f;
+}
+
+Float4 ComputeAverageTextureColor(RHIFormat fmt, uint32_t w, uint32_t h, const uint8_t* ptr, uint32_t pitch) {
+    if (!ptr || w == 0 || h == 0 || pitch == 0) {
+        return {0.65f, 0.65f, 0.70f, 1.0f};
+    }
+
+    double sumR = 0.0, sumG = 0.0, sumB = 0.0;
+    uint32_t count = 0;
+
+    if (!IsCompressedFormat(fmt)) {
+        const uint32_t stepX = std::max(1u, w / 16u);
+        const uint32_t stepY = std::max(1u, h / 16u);
+        for (uint32_t y = 0; y < h; y += stepY) {
+            const uint8_t* row = ptr + static_cast<size_t>(y) * pitch;
+            for (uint32_t x = 0; x < w; x += stepX) {
+                const uint8_t* px = row + static_cast<size_t>(x) * 4u;
+                sumB += px[0] / 255.0;
+                sumG += px[1] / 255.0;
+                sumR += px[2] / 255.0;
+                ++count;
+            }
+        }
+    } else {
+        const uint32_t bxCount = std::max(1u, (w + 3u) / 4u);
+        const uint32_t byCount = std::max(1u, (h + 3u) / 4u);
+        const uint32_t blockBytes = (fmt == RHIFormat::BC1_UNorm) ? 8u : 16u;
+        const uint32_t colorOff = (fmt == RHIFormat::BC1_UNorm) ? 0u : 8u;
+        const uint32_t stepBX = std::max(1u, bxCount / 8u);
+        const uint32_t stepBY = std::max(1u, byCount / 8u);
+        for (uint32_t by = 0; by < byCount; by += stepBY) {
+            const uint8_t* row = ptr + static_cast<size_t>(by) * pitch;
+            for (uint32_t bx = 0; bx < bxCount; bx += stepBX) {
+                const uint8_t* blk = row + static_cast<size_t>(bx) * blockBytes + colorOff;
+                uint16_t c0 = 0, c1 = 0;
+                std::memcpy(&c0, blk, 2);
+                std::memcpy(&c1, blk + 2, 2);
+                float r0, g0, b0, r1, g1, b1;
+                UnpackRGB565(c0, r0, g0, b0);
+                UnpackRGB565(c1, r1, g1, b1);
+                sumR += 0.5 * (r0 + r1);
+                sumG += 0.5 * (g0 + g1);
+                sumB += 0.5 * (b0 + b1);
+                ++count;
+            }
+        }
+    }
+
+    if (count == 0) {
+        return {0.65f, 0.65f, 0.70f, 1.0f};
+    }
+    return {
+        static_cast<float>(sumR / count),
+        static_cast<float>(sumG / count),
+        static_cast<float>(sumB / count),
+        1.0f
+    };
+}
+
 } // namespace
 
 DX12Backend::~DX12Backend() {
@@ -212,6 +315,7 @@ void DX12Backend::RetireDeferredResources() {
             m_freeSrvSlots.push_back(s);
         }
     }
+    m_rt.RetireDeferred(completed);
 }
 
 void DX12Backend::EnsureCommandListOpen() {
@@ -226,7 +330,9 @@ void DX12Backend::EnsureCommandListOpen() {
 }
 
 void DX12Backend::FlushUploadCommands() {
-    if (!m_cmdListOpen || !m_cmdList || !m_cmdQueue) return;
+    if (!m_cmdListOpen || !m_cmdList || !m_cmdQueue || m_flushingUpload) return;
+    m_flushingUpload = true;
+    FlushQueuedDraws(false);
     Logger::LogOnce("DX12FlushUpload", LogLevel::Info,
                     "DX12Backend: mid-frame upload ring flush triggered (32 MB exhausted)");
     m_cmdList->Close();
@@ -241,6 +347,7 @@ void DX12Backend::FlushUploadCommands() {
     ++m_uploadEpoch;
     m_cmdList->Reset(fc.cmdAlloc.Get(), nullptr);
     m_cmdListOpen = true;
+    m_flushingUpload = false;
 }
 
 bool DX12Backend::EnsureUploadSpace(uint32_t neededBytes) {
@@ -384,6 +491,20 @@ bool DX12Backend::InitCommon(HWND hwnd, uint32_t width, uint32_t height, uint32_
     m_overrides.rimStrength = cfg.rimStrength;
     m_overrides.rimPower = cfg.rimPower;
     m_overrides.microBumpStrength = cfg.microBumpStrength;
+
+    m_overrides.rtEnabled            = cfg.rtEnabled;
+    m_overrides.rtShadows            = cfg.rtShadows;
+    m_overrides.rtAO                 = cfg.rtAO;
+    m_overrides.rtReflections        = cfg.rtReflections;
+    m_overrides.rtDynamicLights      = cfg.rtDynamicLights;
+    m_overrides.rtShadowSamples      = cfg.rtShadowSamples;
+    m_overrides.rtAOSamples          = cfg.rtAOSamples;
+    m_overrides.rtShadowStrength     = cfg.rtShadowStrength;
+    m_overrides.rtShadowSoftness     = cfg.rtShadowSoftness;
+    m_overrides.rtAOStrength         = cfg.rtAOStrength;
+    m_overrides.rtAORadius           = cfg.rtAORadius;
+    m_overrides.rtReflectionStrength = cfg.rtReflectionStrength;
+    m_overrides.rtDynLightStrength   = cfg.rtDynLightStrength;
 
     m_dxgiMod  = LoadSystemDLL("dxgi.dll");
     m_d3d12Mod = LoadSystemDLL("d3d12.dll");
@@ -576,10 +697,19 @@ bool DX12Backend::InitCommon(HWND hwnd, uint32_t width, uint32_t height, uint32_
 
     m_compiler.Init(compilerDir);
 
+    bool enableDxr = false;
+    if (m_dxrTier >= 2 && m_compiler.HasDXC()) {
+        enableDxr = m_rt.Init(m_device.Get(), m_cmdList.Get());
+    }
+
     const std::string resolvedShader = cfg.ResolvePath(cfg.shaderPath);
-    if (!m_pipeline.Init(m_device.Get(), m_d3d12Mod, m_compiler, m_samplerHeap.Get(), m_samplerDescInc, resolvedShader)) {
+    if (!m_pipeline.Init(m_device.Get(), m_d3d12Mod, m_compiler, m_samplerHeap.Get(), m_samplerDescInc, resolvedShader, enableDxr)) {
         return false;
     }
+    if (enableDxr && !m_pipeline.IsDxrEnabled()) {
+        m_rt.Shutdown();
+    }
+    m_stats.dxrTier = m_rt.IsReady() ? m_dxrTier : 0u;
 
     const std::string resolvedPostShader = cfg.ResolvePath(cfg.postShaderPath);
     if (!m_postProcess.Init(m_device.Get(), m_d3d12Mod, m_compiler,
@@ -897,6 +1027,8 @@ bool DX12Backend::CreateSwapChainResources(uint32_t width, uint32_t height) {
 bool DX12Backend::ResizeHeadless(uint32_t width, uint32_t height, uint32_t virtualWidth, uint32_t virtualHeight) {
     if (!m_headless || width == 0 || height == 0) return false;
 
+    m_queuedCmds.clear();
+    m_rtBuildItems.clear();
     if (m_cmdListOpen && m_cmdList && m_cmdQueue) {
         m_cmdList->Close();
         m_cmdListOpen = false;
@@ -926,6 +1058,8 @@ bool DX12Backend::ResizeHeadless(uint32_t width, uint32_t height, uint32_t virtu
 bool DX12Backend::Resize(uint32_t width, uint32_t height, uint32_t virtualWidth, uint32_t virtualHeight, bool windowed) {
     if (!m_swapChain || width == 0 || height == 0) return false;
 
+    m_queuedCmds.clear();
+    m_rtBuildItems.clear();
     if (m_cmdListOpen && m_cmdList && m_cmdQueue) {
         m_cmdList->Close();
         m_cmdListOpen = false;
@@ -963,6 +1097,8 @@ bool DX12Backend::Resize(uint32_t width, uint32_t height, uint32_t virtualWidth,
 }
 
 void DX12Backend::Shutdown() {
+    m_queuedCmds.clear();
+    m_rtBuildItems.clear();
     if (m_cmdListOpen && m_cmdList && m_cmdQueue) {
         m_cmdList->Close();
         m_cmdListOpen = false;
@@ -971,6 +1107,7 @@ void DX12Backend::Shutdown() {
     }
     WaitForGpu();
 
+    m_rt.Shutdown();
     m_deferredReleases.clear();
     m_buffers.clear();
     {
@@ -1056,12 +1193,21 @@ BufferHandle DX12Backend::CreateBufferInternal(BufferHandle handle, const Buffer
             return 0;
         }
 
+        if (desc.isIndex) {
+            gb.cpuData.resize(desc.sizeBytes, 0);
+            if (initialData) {
+                std::memcpy(gb.cpuData.data(), initialData, desc.sizeBytes);
+            }
+        }
+
         if (initialData) {
-            auto alloc = AllocateUpload(desc.sizeBytes, 16);
-            if (alloc.cpu) {
-                std::memcpy(alloc.cpu, initialData, desc.sizeBytes);
-                m_cmdList->CopyBufferRegion(gb.gpuRes.Get(), 0, alloc.resource, alloc.offset, desc.sizeBytes);
-                TransitionResource(gb.gpuRes.Get(), gb.state, D3D12_RESOURCE_STATE_GENERIC_READ);
+            if (EnsureUploadSpace(desc.sizeBytes + 64u)) {
+                auto alloc = AllocateUpload(desc.sizeBytes, 16);
+                if (alloc.cpu) {
+                    std::memcpy(alloc.cpu, initialData, desc.sizeBytes);
+                    m_cmdList->CopyBufferRegion(gb.gpuRes.Get(), 0, alloc.resource, alloc.offset, desc.sizeBytes);
+                    TransitionResource(gb.gpuRes.Get(), gb.state, D3D12_RESOURCE_STATE_GENERIC_READ);
+                }
             }
         }
     }
@@ -1084,6 +1230,16 @@ void DX12Backend::UpdateBuffer(BufferHandle handle, uint32_t offset, uint32_t si
         std::memcpy(gb.cpuData.data() + offset, data, size);
         gb.dirty = true;
     } else if (gb.gpuRes) {
+        if (!m_queuedCmds.empty()) {
+            FlushQueuedDraws(false);
+        }
+        if (gb.desc.isIndex) {
+            if (gb.cpuData.size() < gb.desc.sizeBytes) {
+                gb.cpuData.resize(gb.desc.sizeBytes, 0);
+            }
+            std::memcpy(gb.cpuData.data() + offset, data, size);
+        }
+        m_rt.OnBufferModifiedOrDestroyed(handle, m_fenceValue + 1);
         if (!EnsureUploadSpace(size + 64u)) return;
         TransitionResource(gb.gpuRes.Get(), gb.state, D3D12_RESOURCE_STATE_COPY_DEST);
         auto alloc = AllocateUpload(size, 16);
@@ -1096,6 +1252,7 @@ void DX12Backend::UpdateBuffer(BufferHandle handle, uint32_t offset, uint32_t si
 }
 
 void DX12Backend::DestroyBuffer(BufferHandle handle) {
+    m_rt.OnBufferModifiedOrDestroyed(handle, m_fenceValue + 1);
     auto it = m_buffers.find(handle);
     if (it == m_buffers.end()) return;
     if (it->second.gpuRes) {
@@ -1195,6 +1352,15 @@ void DX12Backend::UpdateTextureMip(TextureHandle handle, uint32_t mip, const voi
         ConvertMipToBGRA8(fmt, mipW, mipH, srcPtr, rowPitch, expanded);
         srcPtr = expanded.data();
         srcPitch = mipW * 4;
+    }
+
+    if (mip == 0) {
+        const Float4 avg = ComputeAverageTextureColor(fmt, mipW, mipH, srcPtr, srcPitch);
+        std::lock_guard<std::mutex> lock(m_texMutex);
+        auto it = m_textures.find(handle);
+        if (it != m_textures.end()) {
+            it->second.avgColor = avg;
+        }
     }
 
     D3D12_RESOURCE_DESC rd = tex->GetDesc();
@@ -1297,7 +1463,7 @@ void DX12Backend::EnsureSceneTargetRenderable() {
     }
 }
 
-void DX12Backend::Clear(bool color, bool depth, bool stencil, uint32_t argb, float z, uint32_t s) {
+void DX12Backend::ExecuteClearImmediate(bool color, bool depth, bool stencil, uint32_t argb, float z, uint32_t s) {
     EnsureSceneTargetRenderable();
     if (color) {
         const float rgba[4] = {
@@ -1315,15 +1481,316 @@ void DX12Backend::Clear(bool color, bool depth, bool stencil, uint32_t argb, flo
     }
 }
 
+void DX12Backend::Clear(bool color, bool depth, bool stencil, uint32_t argb, float z, uint32_t s) {
+    if (m_rt.IsReady()) {
+        QueuedCmd cmd{};
+        cmd.type         = QueuedCmd::Type::Clear;
+        cmd.clearColor   = color;
+        cmd.clearDepth   = depth;
+        cmd.clearStencil = stencil;
+        cmd.clearArgb    = argb;
+        cmd.clearZ       = z;
+        cmd.clearS       = s;
+        m_queuedCmds.push_back(cmd);
+        return;
+    }
+    ExecuteClearImmediate(color, depth, stencil, argb, z, s);
+}
+
 void DX12Backend::BeginFrame() {
     m_stats.drawCalls3D = 0;
     m_stats.drawCallsUI = 0;
     m_stats.triangles3D = 0;
     m_stats.trianglesUI = 0;
+    if (m_rt.IsReady()) {
+        m_queuedCmds.clear();
+        m_rtBuildItems.clear();
+        return;
+    }
     EnsureSceneTargetRenderable();
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = GetSceneRTV();
     D3D12_CPU_DESCRIPTOR_HANDLE dsv = GetDsvCpu(0);
     m_cmdList->OMSetRenderTargets(1, &rtv, FALSE, m_depthTex ? &dsv : nullptr);
+}
+
+Float4 DX12Backend::GetTextureAvgColor(TextureHandle handle) const {
+    if (handle == 0) {
+        return {1.0f, 1.0f, 1.0f, 1.0f};
+    }
+    std::lock_guard<std::mutex> lock(m_texMutex);
+    auto it = m_textures.find(handle);
+    if (it != m_textures.end()) {
+        return it->second.avgColor;
+    }
+    return {0.65f, 0.65f, 0.70f, 1.0f};
+}
+
+void DX12Backend::TryRecordRTLightCandidate(const FFPState& state,
+                                             const void* cpuVerts,
+                                             uint32_t vcount,
+                                             uint32_t stride,
+                                             uint32_t startVert) {
+    if (!m_rt.IsReady()) return;
+    const uint32_t posMask = state.fvf & D3DFVF_POSITION_MASK;
+    const bool isFullVp = (state.viewport.width  >= static_cast<float>(m_virtualWidth)  * 0.65f) &&
+                          (state.viewport.height >= static_cast<float>(m_virtualHeight) * 0.65f);
+    if (state.renderPass != RenderPass::Scene3D || posMask == D3DFVF_XYZRHW || posMask == 0 ||
+        !state.alphaBlendEnable || state.destBlend != D3DBLEND_ONE || !isFullVp) {
+        return;
+    }
+
+    Float4 worldCenter{};
+    float approxRadius = 26.0f;
+    Float4 vtxColor{1.0f, 1.0f, 1.0f, 1.0f};
+
+    if (cpuVerts && stride >= 12 && vcount > startVert) {
+        const uint32_t avail = vcount - startVert;
+        const uint32_t step = std::max(1u, avail / 16u);
+        const int32_t diffOff = GetDiffuseOffsetForFVF(state.fvf);
+
+        double sx = 0.0, sy = 0.0, sz = 0.0;
+        double sr = 0.0, sg = 0.0, sb = 0.0;
+        uint32_t cnt = 0;
+
+        float minX = 1e9f, minY = 1e9f, minZ = 1e9f;
+        float maxX = -1e9f, maxY = -1e9f, maxZ = -1e9f;
+
+        const auto* base = static_cast<const uint8_t*>(cpuVerts);
+        for (uint32_t i = 0; i < avail && cnt < 16u; i += step) {
+            const uint8_t* vptr = base + static_cast<size_t>(startVert + i) * stride;
+            float p[3] = {};
+            std::memcpy(p, vptr, sizeof(p));
+            const Float4 wp = MulPointWorld(p[0], p[1], p[2], state.world);
+            sx += wp.x; sy += wp.y; sz += wp.z;
+            minX = std::min(minX, wp.x); maxX = std::max(maxX, wp.x);
+            minY = std::min(minY, wp.y); maxY = std::max(maxY, wp.y);
+            minZ = std::min(minZ, wp.z); maxZ = std::max(maxZ, wp.z);
+
+            if (diffOff >= 0 && static_cast<uint32_t>(diffOff) + 4u <= stride) {
+                uint32_t argb = 0;
+                std::memcpy(&argb, vptr + diffOff, 4);
+                sr += ((argb >> 16) & 0xFF) / 255.0;
+                sg += ((argb >> 8)  & 0xFF) / 255.0;
+                sb += ((argb)       & 0xFF) / 255.0;
+            }
+            ++cnt;
+        }
+        if (cnt > 0) {
+            worldCenter = {
+                static_cast<float>(sx / cnt),
+                static_cast<float>(sy / cnt),
+                static_cast<float>(sz / cnt),
+                1.0f
+            };
+            const float ex = maxX - minX;
+            const float ey = maxY - minY;
+            const float ez = maxZ - minZ;
+            const float diag = std::sqrt(ex * ex + ey * ey + ez * ez);
+            approxRadius = std::clamp(diag * 0.85f + 12.0f, 15.0f, 220.0f);
+            if (diffOff >= 0) {
+                vtxColor = {
+                    static_cast<float>(sr / cnt),
+                    static_cast<float>(sg / cnt),
+                    static_cast<float>(sb / cnt),
+                    1.0f
+                };
+            }
+        }
+    } else {
+        worldCenter = {state.world.m[3][0], state.world.m[3][1], state.world.m[3][2], 1.0f};
+    }
+
+    const float dx = worldCenter.x - m_frameCameraPosWorld.x;
+    const float dy = worldCenter.y - m_frameCameraPosWorld.y;
+    const float dz = worldCenter.z - m_frameCameraPosWorld.z;
+    if (dx * dx + dy * dy + dz * dz > 2500.0f * 2500.0f) {
+        return;
+    }
+
+    Float4 baseCol = vtxColor;
+    if ((state.fvf & D3DFVF_DIFFUSE) == 0 || !cpuVerts) {
+        if (state.tss[0].colorArg1 == D3DTA_TFACTOR || state.tss[0].colorArg2 == D3DTA_TFACTOR) {
+            const uint32_t tf = state.textureFactor;
+            baseCol = {
+                ((tf >> 16) & 0xFF) / 255.0f,
+                ((tf >> 8)  & 0xFF) / 255.0f,
+                ((tf)       & 0xFF) / 255.0f,
+                1.0f
+            };
+        } else {
+            baseCol = state.material.diffuse;
+        }
+    }
+    const Float4 texCol = GetTextureAvgColor(state.boundTextures[0]);
+    const Float4 finalCol = {
+        baseCol.x * texCol.x,
+        baseCol.y * texCol.y,
+        baseCol.z * texCol.z,
+        1.0f
+    };
+    m_rt.AddDynamicLightCandidate(worldCenter, finalCol, approxRadius);
+}
+
+bool DX12Backend::PrepareDrawState(const FFPState& state, PrimitiveType prim, QueuedCmd& outCmd) {
+    const DXGI_FORMAT rtvFmt = GetSceneRTVFormat();
+    const DXGI_FORMAT dsvFmt = m_depthTex ? DXGI_FORMAT_D24_UNORM_S8_UINT : DXGI_FORMAT_UNKNOWN;
+    const uint32_t samples = GetSceneSampleCount();
+
+    ID3D12PipelineState* pso = m_pipeline.GetOrCreatePSO(state, m_overrides, prim, rtvFmt, dsvFmt, samples);
+    if (!pso) return false;
+
+    const float scaleX = static_cast<float>(m_width)  / static_cast<float>(std::max(1u, m_virtualWidth));
+    const float scaleY = static_cast<float>(m_height) / static_cast<float>(std::max(1u, m_virtualHeight));
+    const float virtW = state.viewport.width  > 0.f ? state.viewport.width  : 1.f;
+    const float virtH = state.viewport.height > 0.f ? state.viewport.height : 1.f;
+    const bool isFullVp = (virtW >= static_cast<float>(m_virtualWidth)  * 0.65f) &&
+                          (virtH >= static_cast<float>(m_virtualHeight) * 0.65f);
+
+    if (state.renderPass == RenderPass::Scene3D &&
+        (state.fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZRHW &&
+        isFullVp) {
+        m_frameCameraPosWorld = ExtractCameraWorldPos(state.view);
+    }
+
+    D3D12_VIEWPORT physVp{};
+    physVp.TopLeftX = std::max(0.0f, state.viewport.x * scaleX);
+    physVp.TopLeftY = std::max(0.0f, state.viewport.y * scaleY);
+    physVp.Width    = std::max(1.0f, virtW * scaleX);
+    physVp.Height   = std::max(1.0f, virtH * scaleY);
+    physVp.MinDepth = state.viewport.minZ;
+    physVp.MaxDepth = state.viewport.maxZ;
+
+    D3D12_RECT rc{};
+    if (state.scissorEnable) {
+        rc.left   = static_cast<LONG>(std::lround(state.scissorRect.left   * scaleX));
+        rc.top    = static_cast<LONG>(std::lround(state.scissorRect.top    * scaleY));
+        rc.right  = static_cast<LONG>(std::lround(state.scissorRect.right  * scaleX));
+        rc.bottom = static_cast<LONG>(std::lround(state.scissorRect.bottom * scaleY));
+    } else {
+        rc.left   = static_cast<LONG>(physVp.TopLeftX);
+        rc.top    = static_cast<LONG>(physVp.TopLeftY);
+        rc.right  = static_cast<LONG>(physVp.TopLeftX + physVp.Width);
+        rc.bottom = static_cast<LONG>(physVp.TopLeftY + physVp.Height);
+    }
+    const LONG maxW = static_cast<LONG>(m_width);
+    const LONG maxH = static_cast<LONG>(m_height);
+    rc.left   = std::clamp(rc.left,   0L, maxW);
+    rc.top    = std::clamp(rc.top,    0L, maxH);
+    rc.right  = std::clamp(rc.right,  rc.left, maxW);
+    rc.bottom = std::clamp(rc.bottom, rc.top,  maxH);
+
+    const uint32_t tSize = DX12Pipeline::GetTransformCBSize();
+    const uint32_t lSize = DX12Pipeline::GetLightingCBSize();
+    const uint32_t pSize = DX12Pipeline::GetPixelCBSize();
+    auto cbAlloc = AllocateUpload(tSize + lSize + pSize, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+    if (!cbAlloc.cpu) return false;
+
+    DX12Pipeline::FillConstantBuffers(
+        state, m_overrides, virtW, virtH, physVp.MinDepth, physVp.MaxDepth,
+        cbAlloc.cpu, cbAlloc.cpu + tSize, cbAlloc.cpu + tSize + lSize, isFullVp);
+
+    uint32_t srvSlots[2] = { kSlotWhiteTex, kSlotWhiteTex };
+    {
+        std::lock_guard<std::mutex> lock(m_texMutex);
+        for (int i = 0; i < 2; ++i) {
+            if (state.boundTextures[i] != 0) {
+                auto it = m_textures.find(state.boundTextures[i]);
+                if (it != m_textures.end()) {
+                    srvSlots[i] = it->second.srvSlot;
+                }
+            }
+        }
+    }
+
+    outCmd.type          = QueuedCmd::Type::Draw;
+    outCmd.pso           = pso;
+    outCmd.viewport      = physVp;
+    outCmd.scissorRect   = rc;
+    outCmd.cbTransformVA = cbAlloc.gpuVA;
+    outCmd.cbLightingVA  = cbAlloc.gpuVA + tSize;
+    outCmd.cbPixelVA     = cbAlloc.gpuVA + tSize + lSize;
+    outCmd.srv0          = GetSrvGpu(srvSlots[0]);
+    outCmd.srv1          = GetSrvGpu(srvSlots[1]);
+    outCmd.samp0         = m_pipeline.GetOrCreateSampler(state.samplers[0], m_overrides.forceAnisotropy);
+    outCmd.samp1         = m_pipeline.GetOrCreateSampler(state.samplers[1], m_overrides.forceAnisotropy);
+    return true;
+}
+
+void DX12Backend::FlushQueuedDraws(bool buildRT) {
+    if (!m_rt.IsReady()) {
+        m_queuedCmds.clear();
+        m_rtBuildItems.clear();
+        return;
+    }
+
+    EnsureCommandListOpen();
+
+    if (buildRT) {
+        m_rt.BuildScene(m_cmdList.Get(), m_frameIdx, m_totalFrames,
+                        m_rtBuildItems, m_frameCameraPosWorld, m_overrides, m_fenceValue + 1);
+    } else {
+        DebugOverrides disabledOv = m_overrides;
+        disabledOv.rtEnabled = false;
+        std::vector<RTBuildItem> emptyItems;
+        m_rt.BuildScene(m_cmdList.Get(), m_frameIdx, m_totalFrames,
+                        emptyItems, m_frameCameraPosWorld, disabledOv, m_fenceValue + 1);
+    }
+
+    if (!m_queuedCmds.empty()) {
+        EnsureSceneTargetRenderable();
+        const D3D12_CPU_DESCRIPTOR_HANDLE rtv = GetSceneRTV();
+        const D3D12_CPU_DESCRIPTOR_HANDLE dsv = GetDsvCpu(0);
+        const D3D12_VERTEX_BUFFER_VIEW defVbv = m_pipeline.GetDefaultAttrVBV();
+
+        bool rootBound = false;
+        ID3D12PipelineState* lastPso = nullptr;
+
+        for (const auto& q : m_queuedCmds) {
+            if (q.type == QueuedCmd::Type::Clear) {
+                ExecuteClearImmediate(q.clearColor, q.clearDepth, q.clearStencil, q.clearArgb, q.clearZ, q.clearS);
+                continue;
+            }
+
+            if (!rootBound) {
+                ID3D12DescriptorHeap* heaps[2] = { m_srvHeap.Get(), m_samplerHeap.Get() };
+                m_cmdList->SetDescriptorHeaps(2, heaps);
+                m_cmdList->SetGraphicsRootSignature(m_pipeline.GetRootSignature());
+                m_cmdList->SetGraphicsRootShaderResourceView(7, m_rt.GetActiveTlasVA());
+                m_cmdList->SetGraphicsRootShaderResourceView(8, m_rt.GetActiveMetaVA());
+                m_cmdList->SetGraphicsRootConstantBufferView(9, m_rt.GetActiveCbVA());
+                m_cmdList->OMSetRenderTargets(1, &rtv, FALSE, m_depthTex ? &dsv : nullptr);
+                m_cmdList->IASetVertexBuffers(1, 1, &defVbv);
+                rootBound = true;
+            }
+
+            if (q.pso != lastPso) {
+                m_cmdList->SetPipelineState(q.pso);
+                lastPso = q.pso;
+            }
+
+            m_cmdList->RSSetViewports(1, &q.viewport);
+            m_cmdList->RSSetScissorRects(1, &q.scissorRect);
+            m_cmdList->SetGraphicsRootConstantBufferView(0, q.cbTransformVA);
+            m_cmdList->SetGraphicsRootConstantBufferView(1, q.cbLightingVA);
+            m_cmdList->SetGraphicsRootConstantBufferView(2, q.cbPixelVA);
+            m_cmdList->SetGraphicsRootDescriptorTable(3, q.srv0);
+            m_cmdList->SetGraphicsRootDescriptorTable(4, q.srv1);
+            m_cmdList->SetGraphicsRootDescriptorTable(5, q.samp0);
+            m_cmdList->SetGraphicsRootDescriptorTable(6, q.samp1);
+            m_cmdList->IASetVertexBuffers(0, 1, &q.vbv);
+            m_cmdList->IASetPrimitiveTopology(q.topology);
+
+            if (q.hasIB) {
+                m_cmdList->IASetIndexBuffer(&q.ibv);
+                m_cmdList->DrawIndexedInstanced(q.vertexOrIndexCount, 1, q.startVertexOrIndex, q.baseVertex, 0);
+            } else {
+                m_cmdList->DrawInstanced(q.vertexOrIndexCount, 1, q.startVertexOrIndex, 0);
+            }
+        }
+    }
+
+    m_queuedCmds.clear();
+    m_rtBuildItems.clear();
 }
 
 bool DX12Backend::BindDrawState(const FFPState& state, PrimitiveType prim) {
@@ -1387,7 +1854,7 @@ bool DX12Backend::BindDrawState(const FFPState& state, PrimitiveType prim) {
 
     DX12Pipeline::FillConstantBuffers(
         state, m_overrides, virtW, virtH, physVp.MinDepth, physVp.MaxDepth,
-        cbAlloc.cpu, cbAlloc.cpu + tSize, cbAlloc.cpu + tSize + lSize);
+        cbAlloc.cpu, cbAlloc.cpu + tSize, cbAlloc.cpu + tSize + lSize, false);
 
     m_cmdList->SetGraphicsRootConstantBufferView(0, cbAlloc.gpuVA);
     m_cmdList->SetGraphicsRootConstantBufferView(1, cbAlloc.gpuVA + tSize);
@@ -1438,6 +1905,20 @@ void DX12Backend::Draw(PrimitiveType prim, BufferHandle vb, uint32_t startVertex
     if (vbIt == m_buffers.end()) return;
     auto& gvb = vbIt->second;
 
+    const bool deferred = m_rt.IsReady();
+    const uint32_t posMask = state.fvf & D3DFVF_POSITION_MASK;
+    const bool isFullVp = (state.viewport.width  >= static_cast<float>(m_virtualWidth)  * 0.65f) &&
+                          (state.viewport.height >= static_cast<float>(m_virtualHeight) * 0.65f);
+    const bool isCaster = deferred &&
+                          state.renderPass == RenderPass::Scene3D &&
+                          posMask != D3DFVF_XYZRHW && posMask != 0 &&
+                          state.zEnable && state.zWriteEnable &&
+                          !state.alphaBlendEnable &&
+                          state.lightingEnable &&
+                          (state.fvf & D3DFVF_NORMAL) != 0 &&
+                          (prim == PrimitiveType::TriangleList || prim == PrimitiveType::TriangleStrip) &&
+                          isFullVp;
+
     const uint32_t vertCount = PrimCountToVertexCount(prim, primCount);
     const uint32_t startByte = startVertex * state.vertexStride;
     const uint32_t sliceBytes = vertCount * state.vertexStride;
@@ -1446,10 +1927,17 @@ void DX12Backend::Draw(PrimitiveType prim, BufferHandle vb, uint32_t startVertex
                              (startByte + sliceBytes <= gvb.cpuData.size());
     const uint32_t dynVbUploadBytes = gvb.desc.isDynamic ? (canSliceDyn ? sliceBytes : gvb.desc.sizeBytes) : 0u;
     const uint32_t fanIdxBytes = (prim == PrimitiveType::TriangleFan) ? (primCount * 3u * 4u) : 0u;
+    const uint32_t stripIdxBytes = (isCaster && prim == PrimitiveType::TriangleStrip) ? (primCount * 3u * 4u) : 0u;
     const uint32_t cbBytes = DX12Pipeline::GetTransformCBSize() + DX12Pipeline::GetLightingCBSize() + DX12Pipeline::GetPixelCBSize();
 
-    if (!EnsureUploadSpace(cbBytes + dynVbUploadBytes + fanIdxBytes + 1024u)) return;
-    if (!BindDrawState(state, prim)) return;
+    if (!EnsureUploadSpace(cbBytes + dynVbUploadBytes + fanIdxBytes + stripIdxBytes + 1024u)) return;
+
+    QueuedCmd cmd{};
+    if (deferred) {
+        if (!PrepareDrawState(state, prim, cmd)) return;
+    } else {
+        if (!BindDrawState(state, prim)) return;
+    }
 
     D3D12_VERTEX_BUFFER_VIEW vbv{};
     uint32_t drawStartVertex = startVertex;
@@ -1476,25 +1964,109 @@ void DX12Backend::Draw(PrimitiveType prim, BufferHandle vb, uint32_t startVertex
         vbv = {gvb.gpuRes->GetGPUVirtualAddress(), gvb.desc.sizeBytes, state.vertexStride};
     }
 
-    m_cmdList->IASetVertexBuffers(0, 1, &vbv);
-
-    if (prim == PrimitiveType::TriangleFan) {
-        const uint32_t idxCount = primCount * 3;
-        auto idxAlloc = AllocateUpload(idxCount * 4, 16);
-        if (!idxAlloc.cpu) return;
-        auto* indices = reinterpret_cast<uint32_t*>(idxAlloc.cpu);
-        for (uint32_t i = 0; i < primCount; ++i) {
-            indices[i * 3 + 0] = drawStartVertex;
-            indices[i * 3 + 1] = drawStartVertex + i + 1;
-            indices[i * 3 + 2] = drawStartVertex + i + 2;
+    if (deferred) {
+        cmd.vbv = vbv;
+        if (prim == PrimitiveType::TriangleFan) {
+            const uint32_t idxCount = primCount * 3;
+            auto idxAlloc = AllocateUpload(idxCount * 4, 16);
+            if (!idxAlloc.cpu) return;
+            auto* indices = reinterpret_cast<uint32_t*>(idxAlloc.cpu);
+            for (uint32_t i = 0; i < primCount; ++i) {
+                indices[i * 3 + 0] = drawStartVertex;
+                indices[i * 3 + 1] = drawStartVertex + i + 1;
+                indices[i * 3 + 2] = drawStartVertex + i + 2;
+            }
+            cmd.hasIB = true;
+            cmd.ibv = {idxAlloc.gpuVA, idxCount * 4, DXGI_FORMAT_R32_UINT};
+            cmd.topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+            cmd.vertexOrIndexCount = idxCount;
+            cmd.startVertexOrIndex = 0;
+            cmd.baseVertex = 0;
+        } else {
+            cmd.hasIB = false;
+            cmd.topology = ToD3D12Topology(prim);
+            cmd.vertexOrIndexCount = vertCount;
+            cmd.startVertexOrIndex = drawStartVertex;
+            cmd.baseVertex = 0;
         }
-        D3D12_INDEX_BUFFER_VIEW ibv{idxAlloc.gpuVA, idxCount * 4, DXGI_FORMAT_R32_UINT};
-        m_cmdList->IASetIndexBuffer(&ibv);
-        m_cmdList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        m_cmdList->DrawIndexedInstanced(idxCount, 1, 0, 0, 0);
+        m_queuedCmds.push_back(cmd);
+
+        if (isCaster && vbv.BufferLocation) {
+            RTBuildItem item{};
+            item.vbHandle     = gvb.desc.isDynamic ? 0 : vb;
+            item.vbIsDynamic  = gvb.desc.isDynamic;
+            item.vbGpuVA      = vbv.BufferLocation;
+            item.vbSizeBytes  = vbv.SizeInBytes;
+            item.vertexStride = vbv.StrideInBytes;
+            item.world        = state.world;
+
+            const Float4 texCol = GetTextureAvgColor(state.boundTextures[0]);
+            item.albedoAndMetal = {
+                texCol.x * state.material.diffuse.x,
+                texCol.y * state.material.diffuse.y,
+                texCol.z * state.material.diffuse.z,
+                0.5f
+            };
+            item.emissiveAndPad  = state.material.emissive;
+            item.centerAndRadius = {state.world.m[3][0], state.world.m[3][1], state.world.m[3][2], 10.0f};
+
+            if (prim == PrimitiveType::TriangleStrip) {
+                auto triAlloc = AllocateUpload(primCount * 3u * 4u, 16);
+                if (triAlloc.cpu) {
+                    auto* dst = reinterpret_cast<uint32_t*>(triAlloc.cpu);
+                    uint32_t validTris = 0;
+                    for (uint32_t k = 0; k < primCount; ++k) {
+                        uint32_t i0 = drawStartVertex + k;
+                        uint32_t i1 = (k & 1u) ? (drawStartVertex + k + 2u) : (drawStartVertex + k + 1u);
+                        uint32_t i2 = (k & 1u) ? (drawStartVertex + k + 1u) : (drawStartVertex + k + 2u);
+                        dst[validTris * 3 + 0] = i0;
+                        dst[validTris * 3 + 1] = i1;
+                        dst[validTris * 3 + 2] = i2;
+                        ++validTris;
+                    }
+                    item.hasIB = true;
+                    item.ibIsDynamic = true;
+                    item.ibGpuVA = triAlloc.gpuVA;
+                    item.ibSizeBytes = validTris * 12u;
+                    item.index32 = true;
+                    item.primCount = validTris;
+                }
+            } else {
+                item.hasIB = false;
+                item.startIndexOrVertex = drawStartVertex;
+                item.primCount = primCount;
+            }
+            if (item.primCount > 0) {
+                m_rtBuildItems.push_back(item);
+            }
+        } else {
+            const uint32_t availVerts = (gvb.desc.isDynamic && state.vertexStride > 0)
+                ? static_cast<uint32_t>(gvb.cpuData.size() / state.vertexStride)
+                : 0u;
+            TryRecordRTLightCandidate(state, gvb.desc.isDynamic ? gvb.cpuData.data() : nullptr,
+                                      availVerts, state.vertexStride, startVertex);
+        }
     } else {
-        m_cmdList->IASetPrimitiveTopology(ToD3D12Topology(prim));
-        m_cmdList->DrawInstanced(vertCount, 1, drawStartVertex, 0);
+        m_cmdList->IASetVertexBuffers(0, 1, &vbv);
+
+        if (prim == PrimitiveType::TriangleFan) {
+            const uint32_t idxCount = primCount * 3;
+            auto idxAlloc = AllocateUpload(idxCount * 4, 16);
+            if (!idxAlloc.cpu) return;
+            auto* indices = reinterpret_cast<uint32_t*>(idxAlloc.cpu);
+            for (uint32_t i = 0; i < primCount; ++i) {
+                indices[i * 3 + 0] = drawStartVertex;
+                indices[i * 3 + 1] = drawStartVertex + i + 1;
+                indices[i * 3 + 2] = drawStartVertex + i + 2;
+            }
+            D3D12_INDEX_BUFFER_VIEW ibv{idxAlloc.gpuVA, idxCount * 4, DXGI_FORMAT_R32_UINT};
+            m_cmdList->IASetIndexBuffer(&ibv);
+            m_cmdList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            m_cmdList->DrawIndexedInstanced(idxCount, 1, 0, 0, 0);
+        } else {
+            m_cmdList->IASetPrimitiveTopology(ToD3D12Topology(prim));
+            m_cmdList->DrawInstanced(vertCount, 1, drawStartVertex, 0);
+        }
     }
     RecordDrawStats(prim, primCount, state.renderPass);
 }
@@ -1510,12 +2082,36 @@ void DX12Backend::DrawIndexed(PrimitiveType prim, BufferHandle vb, BufferHandle 
     auto& gvb = vbIt->second;
     auto& gib = ibIt->second;
 
+    const bool deferred = m_rt.IsReady();
+    const uint32_t posMask = state.fvf & D3DFVF_POSITION_MASK;
+    const bool isFullVp = (state.viewport.width  >= static_cast<float>(m_virtualWidth)  * 0.65f) &&
+                          (state.viewport.height >= static_cast<float>(m_virtualHeight) * 0.65f);
+    const bool isCaster = deferred &&
+                          state.renderPass == RenderPass::Scene3D &&
+                          posMask != D3DFVF_XYZRHW && posMask != 0 &&
+                          state.zEnable && state.zWriteEnable &&
+                          !state.alphaBlendEnable &&
+                          state.lightingEnable &&
+                          (state.fvf & D3DFVF_NORMAL) != 0 &&
+                          (prim == PrimitiveType::TriangleList || prim == PrimitiveType::TriangleStrip) &&
+                          isFullVp;
+
+    const uint32_t stripIdxBytes = (isCaster && (prim == PrimitiveType::TriangleStrip || baseVertex < 0))
+        ? (primCount * 3u * 4u)
+        : 0u;
     const uint32_t cbBytes = DX12Pipeline::GetTransformCBSize() + DX12Pipeline::GetLightingCBSize() + DX12Pipeline::GetPixelCBSize();
     const uint32_t neededBytes = cbBytes +
                                  (gvb.desc.isDynamic ? gvb.desc.sizeBytes : 0u) +
-                                 (gib.desc.isDynamic ? gib.desc.sizeBytes : 0u) + 1024u;
+                                 (gib.desc.isDynamic ? gib.desc.sizeBytes : 0u) +
+                                 stripIdxBytes + 1024u;
     if (!EnsureUploadSpace(neededBytes)) return;
-    if (!BindDrawState(state, prim)) return;
+
+    QueuedCmd cmd{};
+    if (deferred) {
+        if (!PrepareDrawState(state, prim, cmd)) return;
+    } else {
+        if (!BindDrawState(state, prim)) return;
+    }
 
     auto getBufVA = [&](GPUBuffer& buf) -> D3D12_GPU_VIRTUAL_ADDRESS {
         if (buf.desc.isDynamic) {
@@ -1541,16 +2137,115 @@ void DX12Backend::DrawIndexed(PrimitiveType prim, BufferHandle vb, BufferHandle 
     if (!vbAddr || !ibAddr) return;
 
     D3D12_VERTEX_BUFFER_VIEW vbv{vbAddr, gvb.desc.sizeBytes, state.vertexStride};
-    m_cmdList->IASetVertexBuffers(0, 1, &vbv);
-
     D3D12_INDEX_BUFFER_VIEW ibv{
         ibAddr,
         gib.desc.sizeBytes,
         gib.desc.index32Bit ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT
     };
-    m_cmdList->IASetIndexBuffer(&ibv);
-    m_cmdList->IASetPrimitiveTopology(ToD3D12Topology(prim));
-    m_cmdList->DrawIndexedInstanced(PrimCountToVertexCount(prim, primCount), 1, startIndex, baseVertex, 0);
+
+    if (deferred) {
+        cmd.vbv = vbv;
+        cmd.ibv = ibv;
+        cmd.hasIB = true;
+        cmd.topology = ToD3D12Topology(prim);
+        cmd.vertexOrIndexCount = PrimCountToVertexCount(prim, primCount);
+        cmd.startVertexOrIndex = startIndex;
+        cmd.baseVertex = baseVertex;
+        m_queuedCmds.push_back(cmd);
+
+        if (isCaster) {
+            RTBuildItem item{};
+            item.vbHandle     = gvb.desc.isDynamic ? 0 : vb;
+            item.vbIsDynamic  = gvb.desc.isDynamic;
+            item.vbGpuVA      = vbAddr;
+            item.vbSizeBytes  = gvb.desc.sizeBytes;
+            item.vertexStride = state.vertexStride;
+            item.world        = state.world;
+
+            const Float4 texCol = GetTextureAvgColor(state.boundTextures[0]);
+            item.albedoAndMetal = {
+                texCol.x * state.material.diffuse.x,
+                texCol.y * state.material.diffuse.y,
+                texCol.z * state.material.diffuse.z,
+                0.5f
+            };
+            item.emissiveAndPad  = state.material.emissive;
+            item.centerAndRadius = {state.world.m[3][0], state.world.m[3][1], state.world.m[3][2], 10.0f};
+
+            if ((prim == PrimitiveType::TriangleStrip || baseVertex < 0) && !gib.cpuData.empty()) {
+                auto readIdx = [&](uint32_t pos) -> int32_t {
+                    if (gib.desc.index32Bit) {
+                        const uint32_t byteOff = pos * 4u;
+                        if (byteOff + 4u > gib.cpuData.size()) return -1;
+                        uint32_t v = 0;
+                        std::memcpy(&v, gib.cpuData.data() + byteOff, 4);
+                        return static_cast<int32_t>(v) + baseVertex;
+                    }
+                    const uint32_t byteOff = pos * 2u;
+                    if (byteOff + 2u > gib.cpuData.size()) return -1;
+                    uint16_t v = 0;
+                    std::memcpy(&v, gib.cpuData.data() + byteOff, 2);
+                    return static_cast<int32_t>(v) + baseVertex;
+                };
+
+                auto triAlloc = AllocateUpload(primCount * 3u * 4u, 16);
+                if (triAlloc.cpu) {
+                    auto* dst = reinterpret_cast<uint32_t*>(triAlloc.cpu);
+                    uint32_t validTris = 0;
+                    for (uint32_t k = 0; k < primCount; ++k) {
+                        int32_t i0 = 0, i1 = 0, i2 = 0;
+                        if (prim == PrimitiveType::TriangleStrip) {
+                            i0 = readIdx(startIndex + k);
+                            i1 = readIdx(startIndex + k + ((k & 1u) ? 2u : 1u));
+                            i2 = readIdx(startIndex + k + ((k & 1u) ? 1u : 2u));
+                        } else {
+                            i0 = readIdx(startIndex + k * 3u + 0u);
+                            i1 = readIdx(startIndex + k * 3u + 1u);
+                            i2 = readIdx(startIndex + k * 3u + 2u);
+                        }
+                        if (i0 >= 0 && i1 >= 0 && i2 >= 0 && i0 != i1 && i1 != i2 && i2 != i0) {
+                            dst[validTris * 3 + 0] = static_cast<uint32_t>(i0);
+                            dst[validTris * 3 + 1] = static_cast<uint32_t>(i1);
+                            dst[validTris * 3 + 2] = static_cast<uint32_t>(i2);
+                            ++validTris;
+                        }
+                    }
+                    item.hasIB = true;
+                    item.ibIsDynamic = true;
+                    item.ibGpuVA = triAlloc.gpuVA;
+                    item.ibSizeBytes = validTris * 12u;
+                    item.index32 = true;
+                    item.startIndexOrVertex = 0;
+                    item.baseVertex = 0;
+                    item.primCount = validTris;
+                }
+            } else if (baseVertex >= 0) {
+                item.hasIB = true;
+                item.ibHandle = gib.desc.isDynamic ? 0 : ib;
+                item.ibIsDynamic = gib.desc.isDynamic;
+                item.ibGpuVA = ibAddr;
+                item.ibSizeBytes = gib.desc.sizeBytes;
+                item.index32 = gib.desc.index32Bit;
+                item.startIndexOrVertex = startIndex;
+                item.baseVertex = baseVertex;
+                item.primCount = primCount;
+            }
+            if (item.primCount > 0) {
+                m_rtBuildItems.push_back(item);
+            }
+        } else {
+            const uint32_t availVerts = (gvb.desc.isDynamic && state.vertexStride > 0)
+                ? static_cast<uint32_t>(gvb.cpuData.size() / state.vertexStride)
+                : 0u;
+            TryRecordRTLightCandidate(state, gvb.desc.isDynamic ? gvb.cpuData.data() : nullptr,
+                                      availVerts, state.vertexStride, baseVertex >= 0 ? static_cast<uint32_t>(baseVertex) : 0u);
+        }
+    } else {
+        m_cmdList->IASetVertexBuffers(0, 1, &vbv);
+        m_cmdList->IASetIndexBuffer(&ibv);
+        m_cmdList->IASetPrimitiveTopology(ToD3D12Topology(prim));
+        m_cmdList->DrawIndexedInstanced(PrimCountToVertexCount(prim, primCount), 1, startIndex, baseVertex, 0);
+    }
     RecordDrawStats(prim, primCount, state.renderPass);
 }
 
@@ -1559,29 +2254,57 @@ void DX12Backend::DrawUser(PrimitiveType prim, const void* vdata, uint32_t vcoun
     if (state.renderPass == RenderPass::Scene3D && !m_overrides.show3D) return;
     if (state.renderPass == RenderPass::UI      && !m_overrides.showUI) return;
 
+    const bool deferred = m_rt.IsReady();
+    const uint32_t posMask = state.fvf & D3DFVF_POSITION_MASK;
+    const bool isFullVp = (state.viewport.width  >= static_cast<float>(m_virtualWidth)  * 0.65f) &&
+                          (state.viewport.height >= static_cast<float>(m_virtualHeight) * 0.65f);
+    const bool isCaster = deferred &&
+                          state.renderPass == RenderPass::Scene3D &&
+                          posMask != D3DFVF_XYZRHW && posMask != 0 &&
+                          state.zEnable && state.zWriteEnable &&
+                          !state.alphaBlendEnable &&
+                          state.lightingEnable &&
+                          (state.fvf & D3DFVF_NORMAL) != 0 &&
+                          (prim == PrimitiveType::TriangleList || prim == PrimitiveType::TriangleStrip) &&
+                          isFullVp;
+
     const uint32_t vbBytes = vcount * stride;
     const uint32_t idxBytes = (idata && icount > 0) ? (icount * (index32 ? 4u : 2u)) : 0u;
     const uint32_t fanBytes = (!idata && prim == PrimitiveType::TriangleFan && vcount >= 3) ? ((vcount - 2) * 3u * 2u) : 0u;
+    const uint32_t approxTris = (idata && icount >= 3)
+        ? ((prim == PrimitiveType::TriangleList) ? (icount / 3u) : (icount - 2u))
+        : ((vcount >= 3) ? ((prim == PrimitiveType::TriangleList) ? (vcount / 3u) : (vcount - 2u)) : 0u);
+    const uint32_t stripIdxBytes = (isCaster && prim == PrimitiveType::TriangleStrip && approxTris > 0)
+        ? (approxTris * 3u * 4u)
+        : 0u;
     const uint32_t cbBytes = DX12Pipeline::GetTransformCBSize() + DX12Pipeline::GetLightingCBSize() + DX12Pipeline::GetPixelCBSize();
-    if (!EnsureUploadSpace(cbBytes + vbBytes + idxBytes + fanBytes + 1024u)) return;
-    if (!BindDrawState(state, prim)) return;
+    if (!EnsureUploadSpace(cbBytes + vbBytes + idxBytes + fanBytes + stripIdxBytes + 1024u)) return;
+
+    QueuedCmd cmd{};
+    if (deferred) {
+        if (!PrepareDrawState(state, prim, cmd)) return;
+    } else {
+        if (!BindDrawState(state, prim)) return;
+    }
+
     auto vbAlloc = AllocateUpload(vbBytes, 16);
     if (!vbAlloc.cpu) return;
     std::memcpy(vbAlloc.cpu, vdata, vbBytes);
 
     D3D12_VERTEX_BUFFER_VIEW vbv{vbAlloc.gpuVA, vbBytes, stride};
-    m_cmdList->IASetVertexBuffers(0, 1, &vbv);
-
+    D3D12_INDEX_BUFFER_VIEW ibv{};
+    bool hasIB = false;
+    D3D_PRIMITIVE_TOPOLOGY topo = ToD3D12Topology(prim);
+    uint32_t drawCount = vcount;
     uint32_t primCount = 0;
+
     if (idata && icount > 0) {
-        const uint32_t idxBytes = icount * (index32 ? 4u : 2u);
         auto ibAlloc = AllocateUpload(idxBytes, 16);
         if (!ibAlloc.cpu) return;
         std::memcpy(ibAlloc.cpu, idata, idxBytes);
-        D3D12_INDEX_BUFFER_VIEW ibv{ibAlloc.gpuVA, idxBytes, index32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT};
-        m_cmdList->IASetIndexBuffer(&ibv);
-        m_cmdList->IASetPrimitiveTopology(ToD3D12Topology(prim));
-        m_cmdList->DrawIndexedInstanced(icount, 1, 0, 0, 0);
+        ibv = {ibAlloc.gpuVA, idxBytes, index32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT};
+        hasIB = true;
+        drawCount = icount;
         primCount = (prim == PrimitiveType::TriangleList) ? (icount / 3) : (icount > 2 ? icount - 2 : 0);
     } else if (prim == PrimitiveType::TriangleFan) {
         if (vcount < 3) return;
@@ -1595,13 +2318,11 @@ void DX12Backend::DrawUser(PrimitiveType prim, const void* vdata, uint32_t vcoun
             fan[i * 3 + 1] = static_cast<uint16_t>(i + 1);
             fan[i * 3 + 2] = static_cast<uint16_t>(i + 2);
         }
-        D3D12_INDEX_BUFFER_VIEW ibv{ibAlloc.gpuVA, idxCount * 2, DXGI_FORMAT_R16_UINT};
-        m_cmdList->IASetIndexBuffer(&ibv);
-        m_cmdList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        m_cmdList->DrawIndexedInstanced(idxCount, 1, 0, 0, 0);
+        ibv = {ibAlloc.gpuVA, idxCount * 2, DXGI_FORMAT_R16_UINT};
+        hasIB = true;
+        topo = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+        drawCount = idxCount;
     } else {
-        m_cmdList->IASetPrimitiveTopology(ToD3D12Topology(prim));
-        m_cmdList->DrawInstanced(vcount, 1, 0, 0);
         switch (prim) {
         case PrimitiveType::PointList:     primCount = vcount; break;
         case PrimitiveType::LineList:      primCount = vcount / 2; break;
@@ -1611,11 +2332,107 @@ void DX12Backend::DrawUser(PrimitiveType prim, const void* vdata, uint32_t vcoun
         default: break;
         }
     }
+
+    if (deferred) {
+        cmd.vbv = vbv;
+        cmd.ibv = ibv;
+        cmd.hasIB = hasIB;
+        cmd.topology = topo;
+        cmd.vertexOrIndexCount = drawCount;
+        cmd.startVertexOrIndex = 0;
+        cmd.baseVertex = 0;
+        m_queuedCmds.push_back(cmd);
+
+        if (isCaster && primCount > 0) {
+            RTBuildItem item{};
+            item.vbIsDynamic  = true;
+            item.vbGpuVA      = vbAlloc.gpuVA;
+            item.vbSizeBytes  = vbBytes;
+            item.vertexStride = stride;
+            item.world        = state.world;
+
+            const Float4 texCol = GetTextureAvgColor(state.boundTextures[0]);
+            item.albedoAndMetal = {
+                texCol.x * state.material.diffuse.x,
+                texCol.y * state.material.diffuse.y,
+                texCol.z * state.material.diffuse.z,
+                0.5f
+            };
+            item.emissiveAndPad  = state.material.emissive;
+            item.centerAndRadius = {state.world.m[3][0], state.world.m[3][1], state.world.m[3][2], 10.0f};
+
+            if (prim == PrimitiveType::TriangleStrip) {
+                auto readUserIdx = [&](uint32_t pos) -> uint32_t {
+                    if (!idata) return pos;
+                    if (index32) return static_cast<const uint32_t*>(idata)[pos];
+                    return static_cast<const uint16_t*>(idata)[pos];
+                };
+                auto triAlloc = AllocateUpload(primCount * 3u * 4u, 16);
+                if (triAlloc.cpu) {
+                    auto* dst = reinterpret_cast<uint32_t*>(triAlloc.cpu);
+                    uint32_t validTris = 0;
+                    for (uint32_t k = 0; k < primCount; ++k) {
+                        uint32_t i0 = readUserIdx(k);
+                        uint32_t i1 = readUserIdx(k + ((k & 1u) ? 2u : 1u));
+                        uint32_t i2 = readUserIdx(k + ((k & 1u) ? 1u : 2u));
+                        if (i0 != i1 && i1 != i2 && i2 != i0) {
+                            dst[validTris * 3 + 0] = i0;
+                            dst[validTris * 3 + 1] = i1;
+                            dst[validTris * 3 + 2] = i2;
+                            ++validTris;
+                        }
+                    }
+                    item.hasIB = true;
+                    item.ibIsDynamic = true;
+                    item.ibGpuVA = triAlloc.gpuVA;
+                    item.ibSizeBytes = validTris * 12u;
+                    item.index32 = true;
+                    item.primCount = validTris;
+                }
+            } else {
+                item.hasIB = hasIB;
+                item.ibIsDynamic = true;
+                item.ibGpuVA = ibv.BufferLocation;
+                item.ibSizeBytes = ibv.SizeInBytes;
+                item.index32 = index32;
+                item.primCount = primCount;
+            }
+            if (item.primCount > 0) {
+                m_rtBuildItems.push_back(item);
+            }
+        } else {
+            TryRecordRTLightCandidate(state, vdata, vcount, stride, 0u);
+        }
+    } else {
+        m_cmdList->IASetVertexBuffers(0, 1, &vbv);
+        if (hasIB) {
+            m_cmdList->IASetIndexBuffer(&ibv);
+        }
+        m_cmdList->IASetPrimitiveTopology(topo);
+        if (hasIB) {
+            m_cmdList->DrawIndexedInstanced(drawCount, 1, 0, 0, 0);
+        } else {
+            m_cmdList->DrawInstanced(drawCount, 1, 0, 0);
+        }
+    }
     RecordDrawStats(prim, primCount, state.renderPass);
 }
 
 void DX12Backend::EndFrameAndPresent(const std::function<void()>& overlayCallback) {
     EnsureCommandListOpen();
+
+    if (m_rt.IsReady()) {
+        FlushQueuedDraws(true);
+        m_stats.dxrTier         = m_dxrTier;
+        m_stats.rtBlasCount     = m_rt.GetCachedBlasCount();
+        m_stats.rtTlasInstances = m_rt.GetLastTlasInstances();
+        m_stats.rtDynamicLights = m_rt.GetLastDynLightCount();
+    } else {
+        m_stats.dxrTier         = 0;
+        m_stats.rtBlasCount     = 0;
+        m_stats.rtTlasInstances = 0;
+        m_stats.rtDynamicLights = 0;
+    }
 
     const uint32_t bbIdx = m_swapChain->GetCurrentBackBufferIndex();
     ID3D12Resource* backBuffer = m_backBuffers[bbIdx].Get();
@@ -1698,6 +2515,19 @@ void DX12Backend::EndFrameHeadless(uint64_t waitClientFenceVal, uint64_t& outHos
     if (!m_headless || !m_sharedOutputTex) return;
 
     EnsureCommandListOpen();
+
+    if (m_rt.IsReady()) {
+        FlushQueuedDraws(true);
+        m_stats.dxrTier         = m_dxrTier;
+        m_stats.rtBlasCount     = m_rt.GetCachedBlasCount();
+        m_stats.rtTlasInstances = m_rt.GetLastTlasInstances();
+        m_stats.rtDynamicLights = m_rt.GetLastDynLightCount();
+    } else {
+        m_stats.dxrTier         = 0;
+        m_stats.rtBlasCount     = 0;
+        m_stats.rtTlasInstances = 0;
+        m_stats.rtDynamicLights = 0;
+    }
 
     if (waitClientFenceVal > 0 && m_sharedFence) {
         m_cmdQueue->Wait(m_sharedFence.Get(), waitClientFenceVal);

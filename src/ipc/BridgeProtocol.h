@@ -8,7 +8,7 @@
 namespace sw::ipc {
 
 constexpr uint32_t kBridgeMagic       = 0x53573634u; // 'SW64'
-constexpr uint32_t kBridgeVersion     = 1u;
+constexpr uint32_t kBridgeVersion     = 2u;
 constexpr uint32_t kBridgeShmSize     = 64u * 1024u * 1024u;
 constexpr uint32_t kBridgeHeaderSize  = 4096u;
 constexpr uint32_t kBridgeCmdCapacity = kBridgeShmSize - kBridgeHeaderSize;
@@ -151,6 +151,22 @@ struct BridgeOverrides {
     float    rimStrength;
     float    rimPower;
     float    microBumpStrength;
+
+    uint8_t  rtEnabled;
+    uint8_t  rtShadows;
+    uint8_t  rtAO;
+    uint8_t  rtReflections;
+    uint8_t  rtDynamicLights;
+    uint8_t  padRt[3];
+    int32_t  rtShadowSamples;
+    int32_t  rtAOSamples;
+    int32_t  rtDebugView;
+    float    rtShadowStrength;
+    float    rtShadowSoftness;
+    float    rtAOStrength;
+    float    rtAORadius;
+    float    rtReflectionStrength;
+    float    rtDynLightStrength;
 };
 
 struct BridgeStats {
@@ -168,6 +184,10 @@ struct BridgeStats {
     uint32_t trianglesUI;
     uint32_t activeTextureCount;
     uint32_t msaaSamples;
+    uint32_t dxrTier;
+    uint32_t rtBlasCount;
+    uint32_t rtTlasInstances;
+    uint32_t rtDynamicLights;
 };
 
 struct BridgeShmHeader {
@@ -232,6 +252,20 @@ inline BridgeOverrides ToBridgeOverrides(const DebugOverrides& o) {
     b.rimStrength       = o.rimStrength;
     b.rimPower          = o.rimPower;
     b.microBumpStrength = o.microBumpStrength;
+    b.rtEnabled            = o.rtEnabled ? 1 : 0;
+    b.rtShadows            = o.rtShadows ? 1 : 0;
+    b.rtAO                 = o.rtAO ? 1 : 0;
+    b.rtReflections        = o.rtReflections ? 1 : 0;
+    b.rtDynamicLights      = o.rtDynamicLights ? 1 : 0;
+    b.rtShadowSamples      = o.rtShadowSamples;
+    b.rtAOSamples          = o.rtAOSamples;
+    b.rtDebugView          = o.rtDebugView;
+    b.rtShadowStrength     = o.rtShadowStrength;
+    b.rtShadowSoftness     = o.rtShadowSoftness;
+    b.rtAOStrength         = o.rtAOStrength;
+    b.rtAORadius           = o.rtAORadius;
+    b.rtReflectionStrength = o.rtReflectionStrength;
+    b.rtDynLightStrength   = o.rtDynLightStrength;
     return b;
 }
 
@@ -259,6 +293,20 @@ inline DebugOverrides FromBridgeOverrides(const BridgeOverrides& b) {
     o.rimStrength       = b.rimStrength;
     o.rimPower          = b.rimPower;
     o.microBumpStrength = b.microBumpStrength;
+    o.rtEnabled            = b.rtEnabled != 0;
+    o.rtShadows            = b.rtShadows != 0;
+    o.rtAO                 = b.rtAO != 0;
+    o.rtReflections        = b.rtReflections != 0;
+    o.rtDynamicLights      = b.rtDynamicLights != 0;
+    o.rtShadowSamples      = b.rtShadowSamples;
+    o.rtAOSamples          = b.rtAOSamples;
+    o.rtDebugView          = b.rtDebugView;
+    o.rtShadowStrength     = b.rtShadowStrength;
+    o.rtShadowSoftness     = b.rtShadowSoftness;
+    o.rtAOStrength         = b.rtAOStrength;
+    o.rtAORadius           = b.rtAORadius;
+    o.rtReflectionStrength = b.rtReflectionStrength;
+    o.rtDynLightStrength   = b.rtDynLightStrength;
     return o;
 }
 
@@ -277,6 +325,10 @@ inline BridgeStats ToBridgeStats(const FrameStats& s) {
     b.trianglesUI        = s.trianglesUI;
     b.activeTextureCount = s.activeTextureCount;
     b.msaaSamples        = s.msaaSamples;
+    b.dxrTier            = s.dxrTier;
+    b.rtBlasCount        = s.rtBlasCount;
+    b.rtTlasInstances    = s.rtTlasInstances;
+    b.rtDynamicLights    = s.rtDynamicLights;
     return b;
 }
 
@@ -295,6 +347,10 @@ inline FrameStats FromBridgeStats(const BridgeStats& b) {
     s.trianglesUI        = b.trianglesUI;
     s.activeTextureCount = b.activeTextureCount;
     s.msaaSamples        = b.msaaSamples;
+    s.dxrTier            = b.dxrTier;
+    s.rtBlasCount        = b.rtBlasCount;
+    s.rtTlasInstances    = b.rtTlasInstances;
+    s.rtDynamicLights    = b.rtDynamicLights;
     return s;
 }
 

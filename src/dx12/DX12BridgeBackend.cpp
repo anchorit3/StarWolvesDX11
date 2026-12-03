@@ -306,6 +306,20 @@ bool DX12BridgeBackend::Init(HWND hwnd, uint32_t width, uint32_t height, uint32_
     m_overrides.rimPower = cfg.rimPower;
     m_overrides.microBumpStrength = cfg.microBumpStrength;
 
+    m_overrides.rtEnabled            = cfg.rtEnabled;
+    m_overrides.rtShadows            = cfg.rtShadows;
+    m_overrides.rtAO                 = cfg.rtAO;
+    m_overrides.rtReflections        = cfg.rtReflections;
+    m_overrides.rtDynamicLights      = cfg.rtDynamicLights;
+    m_overrides.rtShadowSamples      = cfg.rtShadowSamples;
+    m_overrides.rtAOSamples          = cfg.rtAOSamples;
+    m_overrides.rtShadowStrength     = cfg.rtShadowStrength;
+    m_overrides.rtShadowSoftness     = cfg.rtShadowSoftness;
+    m_overrides.rtAOStrength         = cfg.rtAOStrength;
+    m_overrides.rtAORadius           = cfg.rtAORadius;
+    m_overrides.rtReflectionStrength = cfg.rtReflectionStrength;
+    m_overrides.rtDynLightStrength   = cfg.rtDynLightStrength;
+
     const std::string hostExe = cfg.dllDirectory + "dx12_host64\\sw_dx12_host64.exe";
     if (GetFileAttributesA(hostExe.c_str()) == INVALID_FILE_ATTRIBUTES) {
         SW_LOG_INFO("DX12BridgeBackend: 64-bit host not found at '%s'", hostExe.c_str());

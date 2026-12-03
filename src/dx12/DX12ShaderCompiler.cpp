@@ -93,6 +93,7 @@ void DX12ShaderCompiler::Shutdown() {
 bool DX12ShaderCompiler::CompileWithDXC(const std::wstring& wPath,
                                         const std::wstring& wEntry,
                                         const std::wstring& wTarget,
+                                        const std::vector<std::wstring>& dxcDefines,
                                         std::vector<uint8_t>& outBytecode) {
     if (!HasDXC()) return false;
 
@@ -109,15 +110,19 @@ bool DX12ShaderCompiler::CompileWithDXC(const std::wstring& wPath,
     srcBuf.Size = sourceBlob->GetBufferSize();
     srcBuf.Encoding = DXC_CP_UTF8;
 
-    const wchar_t* args[] = {
+    std::vector<const wchar_t*> args = {
         wPath.c_str(),
         L"-E", wEntry.c_str(),
         L"-T", wTarget.c_str(),
         L"-O3"
     };
+    for (const auto& def : dxcDefines) {
+        args.push_back(L"-D");
+        args.push_back(def.c_str());
+    }
 
     Microsoft::WRL::ComPtr<IDxcResult> result;
-    hr = m_compiler->Compile(&srcBuf, args, static_cast<UINT32>(std::size(args)),
+    hr = m_compiler->Compile(&srcBuf, args.data(), static_cast<UINT32>(args.size()),
                              nullptr, __uuidof(IDxcResult), reinterpret_cast<void**>(result.GetAddressOf()));
     if (FAILED(hr) || !result) {
         SW_LOG_ERROR("DXC Compile call failed (hr=0x%08X)", hr);
@@ -175,12 +180,13 @@ bool DX12ShaderCompiler::CompileShader(const std::string& filePath,
                                        const char* entryPoint,
                                        const char* targetSM65,
                                        const char* targetSM50,
-                                       std::vector<uint8_t>& outBytecode) {
+                                       std::vector<uint8_t>& outBytecode,
+                                       const std::vector<std::wstring>& dxcDefines) {
     outBytecode.clear();
     const std::wstring wPath = ToWide(filePath);
 
     if (HasDXC() && targetSM65) {
-        if (CompileWithDXC(wPath, ToWideAscii(entryPoint), ToWideAscii(targetSM65), outBytecode)) {
+        if (CompileWithDXC(wPath, ToWideAscii(entryPoint), ToWideAscii(targetSM65), dxcDefines, outBytecode)) {
             SW_LOG_INFO("Compiled '%s' (%s -> %s via DXC DXIL, %zu bytes)",
                         entryPoint, filePath.c_str(), targetSM65, outBytecode.size());
             return true;

@@ -36,6 +36,20 @@ struct Config {
     float rimPower = 3.50f;
     float microBumpStrength = 0.30f;
 
+    bool rtEnabled = true;
+    bool rtShadows = true;
+    bool rtAO = true;
+    bool rtReflections = true;
+    bool rtDynamicLights = true;
+    int32_t rtShadowSamples = 2;
+    int32_t rtAOSamples = 2;
+    float rtShadowStrength = 0.85f;
+    float rtShadowSoftness = 0.025f;
+    float rtAOStrength = 0.65f;
+    float rtAORadius = 15.0f;
+    float rtReflectionStrength = 0.55f;
+    float rtDynLightStrength = 1.00f;
+
     std::string dllDirectory;
 
     static Config& Get();
@@ -44,6 +58,7 @@ struct Config {
     void SaveDisplaySettings() const;
     void SaveHDRSettings() const;
     void SaveLightingSettings() const;
+    void SaveRTSettings() const;
     std::string ResolvePath(const std::string& relativeOrAbsolute) const;
 
     static void ComputeResolutions(

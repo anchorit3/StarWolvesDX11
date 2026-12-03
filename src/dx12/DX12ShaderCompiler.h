@@ -23,12 +23,14 @@ public:
                        const char* entryPoint,
                        const char* targetSM65,
                        const char* targetSM50,
-                       std::vector<uint8_t>& outBytecode);
+                       std::vector<uint8_t>& outBytecode,
+                       const std::vector<std::wstring>& dxcDefines = {});
 
 private:
     bool CompileWithDXC(const std::wstring& wPath,
                         const std::wstring& wEntry,
                         const std::wstring& wTarget,
+                        const std::vector<std::wstring>& dxcDefines,
                         std::vector<uint8_t>& outBytecode);
     bool CompileWithFXC(const std::wstring& wPath,
                         const char* entryPoint,

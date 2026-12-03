@@ -36,6 +36,7 @@ private:
     bool m_backendChangedNotice = false;
     bool m_hdrSavedNotice = false;
     bool m_lightingSavedNotice = false;
+    bool m_rtSavedNotice = false;
     float m_diMouseX = 0.0f;
     float m_diMouseY = 0.0f;
     bool m_diMouseDown[3] = {false, false, false};

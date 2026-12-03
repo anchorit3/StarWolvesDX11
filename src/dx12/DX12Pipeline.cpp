@@ -355,25 +355,39 @@ bool DX12Pipeline::Init(ID3D12Device* device,
                         DX12ShaderCompiler& compiler,
                         ID3D12DescriptorHeap* samplerHeap,
                         uint32_t samplerDescInc,
-                        const std::string& shaderPath) {
+                        const std::string& shaderPath,
+                        bool enableDxr) {
     if (!device || !d3d12Mod || !samplerHeap) return false;
     m_device = device;
     m_samplerHeap = samplerHeap;
     m_samplerDescInc = samplerDescInc;
     m_nextSamplerSlot = 0;
+    m_dxrEnabled = enableDxr && compiler.HasDXC();
 
     if (!compiler.CompileShader(shaderPath, "VSMain", "vs_6_5", "vs_5_0", m_vsBytecode)) {
         SW_LOG_ERROR("DX12Pipeline: failed to compile VSMain from '%s'", shaderPath.c_str());
         return false;
     }
-    if (!compiler.CompileShader(shaderPath, "PSMain", "ps_6_5", "ps_5_0", m_psBytecode)) {
-        SW_LOG_ERROR("DX12Pipeline: failed to compile PSMain from '%s'", shaderPath.c_str());
-        return false;
+
+    if (m_dxrEnabled) {
+        std::vector<std::wstring> dxrDefs = { L"SW_ENABLE_DXR=1" };
+        if (!compiler.CompileShader(shaderPath, "PSMain", "ps_6_5", nullptr, m_psBytecode, dxrDefs)) {
+            SW_LOG_ERROR("DX12Pipeline: PSMain SM 6.5 DXR compile failed; falling back to non-DXR shader");
+            m_dxrEnabled = false;
+        }
+    }
+    if (!m_dxrEnabled) {
+        if (!compiler.CompileShader(shaderPath, "PSMain", "ps_6_5", "ps_5_0", m_psBytecode)) {
+            SW_LOG_ERROR("DX12Pipeline: failed to compile PSMain from '%s'", shaderPath.c_str());
+            return false;
+        }
     }
 
     // Build Root Signature:
     // 0: CBV b0 (VS), 1: CBV b1 (ALL), 2: CBV b2 (PS),
     // 3: SRV t0 (PS), 4: SRV t1 (PS), 5: Sampler s0 (PS), 6: Sampler s1 (PS)
+    // When DXR enabled:
+    // 7: SRV t2 (PS, TLAS), 8: SRV t3 (PS, RTInstanceMeta), 9: CBV b3 (PS, CBRayTracing)
     D3D12_DESCRIPTOR_RANGE srvRange0{};
     srvRange0.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     srvRange0.NumDescriptors = 1;
@@ -394,7 +408,7 @@ bool DX12Pipeline::Init(ID3D12Device* device,
     sampRange1.NumDescriptors = 1;
     sampRange1.BaseShaderRegister = 1;
 
-    D3D12_ROOT_PARAMETER params[7]{};
+    D3D12_ROOT_PARAMETER params[10]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     params[0].Descriptor.ShaderRegister = 0;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
@@ -423,8 +437,20 @@ bool DX12Pipeline::Init(ID3D12Device* device,
     params[6].DescriptorTable = {1, &sampRange1};
     params[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
+    params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[7].Descriptor.ShaderRegister = 2;
+    params[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    params[8].Descriptor.ShaderRegister = 3;
+    params[8].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    params[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    params[9].Descriptor.ShaderRegister = 3;
+    params[9].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
     D3D12_ROOT_SIGNATURE_DESC rsDesc{};
-    rsDesc.NumParameters = static_cast<UINT>(std::size(params));
+    rsDesc.NumParameters = m_dxrEnabled ? 10u : 7u;
     rsDesc.pParameters = params;
     rsDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
 
@@ -664,7 +690,8 @@ void DX12Pipeline::FillConstantBuffers(const FFPState& state,
                                        float vpMaxZ,
                                        void* outTransform,
                                        void* outLighting,
-                                       void* outPixel) {
+                                       void* outPixel,
+                                       bool isFullViewport) {
     const float virtX = state.viewport.x;
     const float virtY = state.viewport.y;
     const float virtW = vpWidth > 0.f ? vpWidth : 1.f;
@@ -677,6 +704,7 @@ void DX12Pipeline::FillConstantBuffers(const FFPState& state,
     const bool usePerPixel = overrides.perPixelLighting && litEnabled && hasNormal && (state.renderPass == RenderPass::Scene3D);
     const bool isAdditive = state.alphaBlendEnable && (state.destBlend == D3DBLEND_ONE);
     const bool enhancedMats = usePerPixel && !isAdditive;
+    const bool allowRT = enhancedMats && isFullViewport;
 
     {
         auto* cb = static_cast<HLSLTransformCB*>(outTransform);
@@ -787,7 +815,7 @@ void DX12Pipeline::FillConstantBuffers(const FFPState& state,
         cb->FogDensity = state.fogDensity;
         cb->OverrideFlags = (overrides.disableFog ? 1u : 0u) | (overrides.disableAlphaTest ? 2u : 0u);
         cb->HdrOutputGain = (overrides.hdrBloomEnabled && isAdditive) ? overrides.additiveHdrBoost : 1.0f;
-        cb->PerPixelFlags = (usePerPixel ? 1u : 0u) | (enhancedMats ? 2u : 0u);
+        cb->PerPixelFlags = (usePerPixel ? 1u : 0u) | (enhancedMats ? 2u : 0u) | (allowRT ? 4u : 0u);
         cb->SpecStrength = overrides.specularStrength;
         cb->SpecPower = overrides.specularPower;
         cb->RimStrength = overrides.rimStrength;

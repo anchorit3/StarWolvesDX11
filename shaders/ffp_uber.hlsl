@@ -6,6 +6,47 @@ Texture2D Tex1 : register(t1);
 SamplerState Samp0 : register(s0);
 SamplerState Samp1 : register(s1);
 
+#ifdef SW_ENABLE_DXR
+struct RTInstanceMeta
+{
+    float4 AlbedoAndMetal;
+    float4 EmissiveAndPad;
+    float4 CenterAndRadius;
+};
+
+struct RTDynLight
+{
+    float4 PosAndRange;
+    float4 ColorAndPower;
+};
+
+RaytracingAccelerationStructure g_SceneTLAS   : register(t2);
+StructuredBuffer<RTInstanceMeta>  g_RTInstances : register(t3);
+
+cbuffer CBRayTracing : register(b3)
+{
+    uint   RTFlags;            // bit0=active, bit1=shadows, bit2=AO, bit3=refl, bit4=dynLights
+    uint   RTShadowSamples;
+    uint   RTAOSamples;
+    uint   RTDebugView;
+
+    float  RTShadowStrength;
+    float  RTShadowSoftness;
+    float  RTAOStrength;
+    float  RTAORadius;
+
+    float  RTReflStrength;
+    float  RTDynLightStrength;
+    uint   NumRTInstances;
+    uint   NumRTDynLights;
+
+    uint   FrameIndex;
+    float3 PadRT;
+
+    RTDynLight DynLights[16];
+};
+#endif
+
 struct LightData
 {
     uint   Type;      // 1 = Point, 2 = Spot, 3 = Directional
@@ -403,6 +444,202 @@ bool PassesAlphaTest(float alpha, uint func, float refVal)
     return true;                                   // ALWAYS (8)
 }
 
+#ifdef SW_ENABLE_DXR
+float IGN(float2 p)
+{
+    return frac(52.9829189f * frac(dot(p, float2(0.06711056f, 0.00583715f))));
+}
+
+void BuildONB(float3 n, out float3 t, out float3 b)
+{
+    float3 up = (abs(n.z) < 0.999f) ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 0.0f, 0.0f);
+    t = normalize(cross(up, n));
+    b = cross(n, t);
+}
+
+float TraceShadowVis(float3 origin, float3 dir, float maxDist, float2 svPos, uint sampleCount, float softness)
+{
+    uint count = clamp(sampleCount, 1u, 4u);
+    float3 t, b;
+    BuildONB(dir, t, b);
+    float visSum = 0.0f;
+    float frameOff = float(FrameIndex & 63u) * 3.17f;
+
+    for (uint s = 0u; s < count; ++s)
+    {
+        float3 rayDir = dir;
+        if (count > 1u && softness > 0.0001f)
+        {
+            float n = IGN(svPos + float2(float(s) * 17.3f + frameOff, float(s) * 9.7f));
+            float ang = 6.2831853f * frac(n + float(s) / float(count));
+            float rad = sqrt((float(s) + 0.5f) / float(count)) * softness;
+            rayDir = normalize(dir + (cos(ang) * t + sin(ang) * b) * rad);
+        }
+
+        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+        RayDesc ray;
+        ray.Origin    = origin;
+        ray.Direction = rayDir;
+        ray.TMin      = 0.01f;
+        ray.TMax      = max(0.05f, maxDist);
+        q.TraceRayInline(g_SceneTLAS, RAY_FLAG_NONE, 0xFFu, ray);
+        q.Proceed();
+
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+        {
+            visSum += 1.0f;
+        }
+    }
+
+    float vis = visSum / float(count);
+    return lerp(1.0f, vis, saturate(RTShadowStrength));
+}
+
+float ComputeRTAO(float3 origin, float3 geomN, float2 svPos, uint sampleCount, float radius)
+{
+    uint count = clamp(sampleCount, 1u, 8u);
+    float rMax = max(0.5f, radius);
+    float3 t, b;
+    BuildONB(geomN, t, b);
+    float aoSum = 0.0f;
+    float baseNoise = IGN(svPos + float2(float(FrameIndex & 63u) * 5.23f, 1.37f));
+
+    for (uint s = 0u; s < count; ++s)
+    {
+        float u = (float(s) + 0.5f) / float(count);
+        float phi = 6.2831853f * frac(baseNoise + float(s) * 0.61803399f);
+        float sinTheta = sqrt(saturate(u));
+        float cosTheta = sqrt(saturate(1.0f - u));
+        float3 rayDir = normalize(t * (cos(phi) * sinTheta) + b * (sin(phi) * sinTheta) + geomN * cosTheta);
+
+        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+        RayDesc ray;
+        ray.Origin    = origin;
+        ray.Direction = rayDir;
+        ray.TMin      = 0.01f;
+        ray.TMax      = rMax;
+        q.TraceRayInline(g_SceneTLAS, RAY_FLAG_NONE, 0xFFu, ray);
+        q.Proceed();
+
+        float sampleVis = 1.0f;
+        if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+        {
+            sampleVis = saturate(q.CommittedRayT() / rMax);
+        }
+        aoSum += sampleVis;
+    }
+
+    float ao = aoSum / float(count);
+    return lerp(1.0f, ao, saturate(RTAOStrength));
+}
+
+float3 ComputeRTReflection(float3 origin, float3 reflDir, float3 geomN, float3 viewDir, float specMask)
+{
+    float3 rayDir = reflDir;
+    if (dot(rayDir, geomN) < 0.05f)
+    {
+        rayDir = normalize(lerp(rayDir, geomN, 0.15f));
+    }
+
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    RayDesc ray;
+    ray.Origin    = origin;
+    ray.Direction = rayDir;
+    ray.TMin      = 0.02f;
+    ray.TMax      = 4000.0f;
+    q.TraceRayInline(g_SceneTLAS, RAY_FLAG_NONE, 0xFFu, ray);
+    q.Proceed();
+
+    float3 envCol = float3(0.0f, 0.0f, 0.0f);
+    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+    {
+        uint instId = q.CommittedInstanceID();
+        if (instId < NumRTInstances)
+        {
+            RTInstanceMeta meta = g_RTInstances[instId];
+            float3 hitPos = origin + rayDir * q.CommittedRayT();
+            float3 toCenter = hitPos - meta.CenterAndRadius.xyz;
+            float3 approxN = (length(toCenter) > 1e-4f) ? normalize(toCenter) : -rayDir;
+
+            float3 hitLight = GlobalAmbient.rgb * 1.15f + meta.EmissiveAndPad.rgb;
+            for (uint li = 0u; li < 8u; ++li)
+            {
+                if ((ActiveLightMask & (1u << li)) == 0u)
+                    continue;
+                LightData L = Lights[li];
+                float3 ldir;
+                float att;
+                if (!ComputeLightDirAndAtten(L, hitPos, ldir, att))
+                    continue;
+                float ndotl = saturate(dot(approxN, ldir) * 0.75f + 0.25f);
+                hitLight += att * ndotl * L.Diffuse.rgb;
+            }
+            float distFade = exp(-q.CommittedRayT() * 0.0005f);
+            envCol = meta.AlbedoAndMetal.rgb * hitLight * distFade;
+        }
+    }
+    else
+    {
+        // Subtle directional space glint on miss
+        float3 glint = float3(0.02f, 0.03f, 0.05f);
+        for (uint li = 0u; li < 8u; ++li)
+        {
+            if ((ActiveLightMask & (1u << li)) != 0u && Lights[li].Type == 3u)
+            {
+                float dLen = length(Lights[li].Direction.xyz);
+                float3 ld = (dLen > 1e-6f) ? (-Lights[li].Direction.xyz / dLen) : float3(0.0f, 1.0f, 0.0f);
+                float align = pow(saturate(dot(rayDir, ld)), 24.0f);
+                glint += Lights[li].Diffuse.rgb * align * 0.18f;
+            }
+        }
+        envCol = glint;
+    }
+
+    float fresnel = 0.08f + 0.92f * pow(1.0f - saturate(dot(geomN, viewDir)), 4.0f);
+    return envCol * fresnel * specMask * RTReflStrength;
+}
+
+float3 ComputeRTDynLights(float3 worldPos, float3 origin, float3 N, float3 V, float specMask, float3 specTint)
+{
+    float3 accum = float3(0.0f, 0.0f, 0.0f);
+    uint n = min(NumRTDynLights, 16u);
+    for (uint i = 0u; i < n; ++i)
+    {
+        float3 toL = DynLights[i].PosAndRange.xyz - worldPos;
+        float dist = length(toL);
+        float range = DynLights[i].PosAndRange.w;
+        if (dist >= range)
+            continue;
+
+        float3 L = (dist > 1e-4f) ? (toL / dist) : float3(0.0f, 1.0f, 0.0f);
+        float ndotl = saturate(dot(N, L));
+        if (ndotl <= 0.001f)
+            continue;
+
+        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+        RayDesc ray;
+        ray.Origin    = origin;
+        ray.Direction = L;
+        ray.TMin      = 0.02f;
+        ray.TMax      = max(0.05f, dist - 0.5f);
+        q.TraceRayInline(g_SceneTLAS, RAY_FLAG_NONE, 0xFFu, ray);
+        q.Proceed();
+        if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+            continue;
+
+        float t = saturate(1.0f - (dist / range));
+        float att = t * t;
+        float3 lightRGB = DynLights[i].ColorAndPower.rgb * DynLights[i].ColorAndPower.a * att;
+
+        float3 H = normalize(L + V);
+        float specTerm = pow(saturate(dot(N, H)), max(SpecPower, 4.0f)) * ndotl;
+
+        accum += lightRGB * (ndotl * 0.65f + specTerm * specTint * specMask * SpecStrength);
+    }
+    return accum * RTDynLightStrength;
+}
+#endif
+
 float4 PSMain(PSInput input) : SV_TARGET
 {
     float4 texSample0 = (HasTexture0 != 0u) ? Tex0.Sample(Samp0, input.Tex0.xy) : float4(1.0f, 1.0f, 1.0f, 1.0f);
@@ -412,11 +649,35 @@ float4 PSMain(PSInput input) : SV_TARGET
     float4 effSpecular   = input.Specular;
     float3 extraLighting = float3(0.0f, 0.0f, 0.0f);
 
+#ifdef SW_ENABLE_DXR
+    float dbgShadow = 1.0f;
+    float dbgAO     = 1.0f;
+    float3 dbgRefl  = float3(0.0f, 0.0f, 0.0f);
+    float3 dbgDynL  = float3(0.0f, 0.0f, 0.0f);
+    bool doRT       = ((PerPixelFlags & 4u) != 0u) && ((RTFlags & 1u) != 0u);
+#endif
+
     if ((PerPixelFlags & 1u) != 0u)
     {
-        float3 N = (length(input.WorldNormal) > 1e-6f) ? normalize(input.WorldNormal) : float3(0.0f, 0.0f, 1.0f);
+        float3 geomN = (length(input.WorldNormal) > 1e-6f) ? normalize(input.WorldNormal) : float3(0.0f, 0.0f, 1.0f);
+        float3 N = geomN;
         float3 V = normalize(CameraPosWorld.xyz - input.WorldPos);
         float  texLum = dot(texSample0.rgb, float3(0.299f, 0.587f, 0.114f));
+
+#ifdef SW_ENABLE_DXR
+        float camDist   = length(CameraPosWorld.xyz - input.WorldPos);
+        float rayBias   = clamp(camDist * 0.0008f, 0.03f, 0.50f);
+        float3 rayOrigin = input.WorldPos + geomN * rayBias;
+        float aoFactor  = 1.0f;
+        if (doRT && (RTFlags & 4u) != 0u)
+        {
+            aoFactor = ComputeRTAO(rayOrigin, geomN, input.Pos.xy, RTAOSamples, RTAORadius);
+        }
+        dbgAO = aoFactor;
+        float shadowMinDbg = 1.0f;
+#else
+        float aoFactor = 1.0f;
+#endif
 
         // Screen-space surface gradient procedural micro-bump (uniform branch -> safe for ddx/ddy)
         if ((PerPixelFlags & 2u) != 0u && HasTexture0 != 0u && BumpStrength > 0.001f)
@@ -440,7 +701,7 @@ float4 PSMain(PSInput input) : SV_TARGET
             }
         }
 
-        float3 diffAccum    = GlobalAmbient.rgb * MatAmbient.rgb + MatEmissive.rgb;
+        float3 diffAccum    = GlobalAmbient.rgb * MatAmbient.rgb * aoFactor + MatEmissive.rgb;
         float3 specAccum    = float3(0.0f, 0.0f, 0.0f);
         float3 remasterSpec = float3(0.0f, 0.0f, 0.0f);
         float3 rimAccum     = float3(0.0f, 0.0f, 0.0f);
@@ -463,13 +724,24 @@ float4 PSMain(PSInput input) : SV_TARGET
                 continue;
 
             float ndotl = saturate(dot(N, lightDir));
-            diffAccum += atten * (L.Ambient.rgb * MatAmbient.rgb + ndotl * L.Diffuse.rgb * input.Diffuse.rgb);
+            float shadowVis = 1.0f;
+
+#ifdef SW_ENABLE_DXR
+            if (doRT && (RTFlags & 2u) != 0u && ndotl > 0.001f)
+            {
+                float maxDist = (L.Type == 3u) ? 4000.0f : max(0.1f, length(L.Position.xyz - input.WorldPos) - 0.5f);
+                shadowVis = TraceShadowVis(rayOrigin, lightDir, maxDist, input.Pos.xy, RTShadowSamples, RTShadowSoftness);
+                shadowMinDbg = min(shadowMinDbg, shadowVis);
+            }
+#endif
+
+            diffAccum += atten * (L.Ambient.rgb * MatAmbient.rgb * aoFactor + shadowVis * ndotl * L.Diffuse.rgb * input.Diffuse.rgb);
 
             if (SpecularEnablePS != 0u && ndotl > 0.0f && MatEmissive.a > 0.0f)
             {
                 float3 h = normalize(lightDir + V);
                 float specPow = pow(saturate(dot(N, h)), MatEmissive.a);
-                specAccum += atten * specPow * L.Specular.rgb * input.Specular.rgb;
+                specAccum += atten * shadowVis * specPow * L.Specular.rgb * input.Specular.rgb;
             }
 
             if ((PerPixelFlags & 2u) != 0u)
@@ -481,7 +753,7 @@ float4 PSMain(PSInput input) : SV_TARGET
                     float VdotH = saturate(dot(V, H));
                     float fresnelSpec = 0.06f + 0.94f * pow(1.0f - VdotH, 5.0f);
                     float specTerm = pow(NdotH, max(SpecPower, 2.0f)) * fresnelSpec * ndotl;
-                    remasterSpec += atten * specTerm * L.Diffuse.rgb * specTint * specMask * SpecStrength;
+                    remasterSpec += atten * shadowVis * specTerm * L.Diffuse.rgb * specTint * specMask * SpecStrength;
                 }
                 if (RimStrength > 0.001f)
                 {
@@ -495,6 +767,21 @@ float4 PSMain(PSInput input) : SV_TARGET
         effDiffuse    = float4(saturate(diffAccum), saturate(input.Diffuse.a));
         effSpecular   = float4(saturate(specAccum), 1.0f);
         extraLighting = remasterSpec + rimAccum * rimTint;
+
+#ifdef SW_ENABLE_DXR
+        dbgShadow = shadowMinDbg;
+        if (doRT && (RTFlags & 8u) != 0u)
+        {
+            float3 R = reflect(-V, N);
+            dbgRefl = ComputeRTReflection(rayOrigin, R, geomN, V, specMask);
+            extraLighting += dbgRefl;
+        }
+        if (doRT && (RTFlags & 16u) != 0u && NumRTDynLights > 0u)
+        {
+            dbgDynL = ComputeRTDynLights(input.WorldPos, rayOrigin, N, V, specMask, specTint);
+            extraLighting += dbgDynL;
+        }
+#endif
     }
 
     float4 current = effDiffuse;
@@ -570,5 +857,20 @@ float4 PSMain(PSInput input) : SV_TARGET
     }
 
     current.rgb *= HdrOutputGain;
+
+#ifdef SW_ENABLE_DXR
+    if (doRT && RTDebugView != 0u)
+    {
+        if (RTDebugView == 1u)
+            current.rgb = float3(dbgShadow, dbgShadow, dbgShadow);
+        else if (RTDebugView == 2u)
+            current.rgb = float3(dbgAO, dbgAO, dbgAO);
+        else if (RTDebugView == 3u)
+            current.rgb = dbgRefl * 2.5f;
+        else if (RTDebugView == 4u)
+            current.rgb = dbgDynL;
+    }
+#endif
+
     return current;
 }

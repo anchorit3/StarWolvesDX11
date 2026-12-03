@@ -3,6 +3,7 @@
 #include "../rhi/IRenderBackend.h"
 #include "DX12Pipeline.h"
 #include "DX12PostProcess.h"
+#include "DX12RayTracing.h"
 #include "DX12ShaderCompiler.h"
 
 #include <d3d12.h>
@@ -121,6 +122,37 @@ private:
         Microsoft::WRL::ComPtr<ID3D12Resource> texture;
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
         uint32_t srvSlot = 0;
+        Float4 avgColor{0.65f, 0.65f, 0.70f, 1.0f};
+    };
+
+    struct QueuedCmd {
+        enum class Type : uint8_t { Clear = 0, Draw = 1 };
+        Type type = Type::Draw;
+
+        bool     clearColor = false;
+        bool     clearDepth = false;
+        bool     clearStencil = false;
+        uint32_t clearArgb = 0;
+        float    clearZ = 1.0f;
+        uint32_t clearS = 0;
+
+        ID3D12PipelineState* pso = nullptr;
+        D3D12_VIEWPORT viewport{};
+        D3D12_RECT     scissorRect{};
+        D3D12_GPU_VIRTUAL_ADDRESS cbTransformVA = 0;
+        D3D12_GPU_VIRTUAL_ADDRESS cbLightingVA  = 0;
+        D3D12_GPU_VIRTUAL_ADDRESS cbPixelVA     = 0;
+        D3D12_GPU_DESCRIPTOR_HANDLE srv0{};
+        D3D12_GPU_DESCRIPTOR_HANDLE srv1{};
+        D3D12_GPU_DESCRIPTOR_HANDLE samp0{};
+        D3D12_GPU_DESCRIPTOR_HANDLE samp1{};
+        D3D12_VERTEX_BUFFER_VIEW vbv{};
+        D3D12_INDEX_BUFFER_VIEW  ibv{};
+        bool     hasIB = false;
+        D3D_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+        uint32_t vertexOrIndexCount = 0;
+        uint32_t startVertexOrIndex = 0;
+        int32_t  baseVertex = 0;
     };
 
     D3D12_CPU_DESCRIPTOR_HANDLE GetRtvCpu(uint32_t slot) const;
@@ -156,6 +188,11 @@ private:
     void EnsureSceneTargetRenderable();
 
     bool BindDrawState(const FFPState& state, PrimitiveType prim);
+    bool PrepareDrawState(const FFPState& state, PrimitiveType prim, QueuedCmd& outCmd);
+    void ExecuteClearImmediate(bool color, bool depth, bool stencil, uint32_t argb, float z, uint32_t s);
+    void FlushQueuedDraws(bool buildRT);
+    Float4 GetTextureAvgColor(TextureHandle handle) const;
+    void TryRecordRTLightCandidate(const FFPState& state, const void* cpuVerts, uint32_t vcount, uint32_t stride, uint32_t startVert);
     void RecordDrawStats(PrimitiveType prim, uint32_t primCount, RenderPass pass);
 
     HWND m_hwnd = nullptr;
@@ -220,6 +257,12 @@ private:
     DX12ShaderCompiler m_compiler;
     DX12Pipeline       m_pipeline;
     DX12PostProcess    m_postProcess;
+    DX12RayTracing     m_rt;
+
+    std::vector<QueuedCmd>   m_queuedCmds;
+    std::vector<RTBuildItem> m_rtBuildItems;
+    Float4                   m_frameCameraPosWorld{0.0f, 0.0f, 0.0f, 1.0f};
+    bool                     m_flushingUpload = false;
 
     uint32_t m_nextHandle = 1;
     std::unordered_map<BufferHandle, GPUBuffer> m_buffers;

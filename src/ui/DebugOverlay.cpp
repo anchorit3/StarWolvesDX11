@@ -416,6 +416,89 @@ void DebugOverlay::Render() {
             ImGui::TextUnformatted("Saved!");
         }
 
+        ImGui::SeparatorText("Ray Tracing (DXR 1.1)");
+        if (stats.dxrTier >= 2) {
+            ImGui::TextColored(ImVec4(0.45f, 1.0f, 0.55f, 1.0f),
+                               "DXR 1.1 Active | BLAS: %u | TLAS Instances: %u | Dyn Lights: %u",
+                               stats.rtBlasCount, stats.rtTlasInstances, stats.rtDynamicLights);
+            bool rtChanged = false;
+            rtChanged |= ImGui::Checkbox("Enable DXR 1.1 Ray Tracing", &ov.rtEnabled);
+            rtChanged |= ImGui::Checkbox("RT Shadows", &ov.rtShadows);
+            ImGui::SameLine();
+            rtChanged |= ImGui::Checkbox("RT Ambient Occlusion", &ov.rtAO);
+            rtChanged |= ImGui::Checkbox("RT Hull Reflections", &ov.rtReflections);
+            ImGui::SameLine();
+            rtChanged |= ImGui::Checkbox("RT Dynamic Lights", &ov.rtDynamicLights);
+
+            if (ov.rtShadows) {
+                rtChanged |= ImGui::SliderFloat("RT Shadow Strength", &ov.rtShadowStrength, 0.0f, 1.0f, "%.2f");
+                rtChanged |= ImGui::SliderFloat("RT Shadow Softness", &ov.rtShadowSoftness, 0.0f, 0.10f, "%.3f");
+                rtChanged |= ImGui::SliderInt("RT Shadow Samples", &ov.rtShadowSamples, 1, 4);
+            }
+            if (ov.rtAO) {
+                rtChanged |= ImGui::SliderFloat("RTAO Strength", &ov.rtAOStrength, 0.0f, 1.0f, "%.2f");
+                rtChanged |= ImGui::SliderFloat("RTAO Radius", &ov.rtAORadius, 1.0f, 100.0f, "%.1f");
+                rtChanged |= ImGui::SliderInt("RTAO Samples", &ov.rtAOSamples, 1, 8);
+            }
+            if (ov.rtReflections) {
+                rtChanged |= ImGui::SliderFloat("RT Reflection Strength", &ov.rtReflectionStrength, 0.0f, 2.0f, "%.2f");
+            }
+            if (ov.rtDynamicLights) {
+                rtChanged |= ImGui::SliderFloat("RT Dyn Light Intensity", &ov.rtDynLightStrength, 0.0f, 2.5f, "%.2f");
+            }
+
+            static const char* kRtDebugLabels[] = {
+                "Off (Final)", "Shadows Only", "RTAO Only", "RT Reflections Only", "RT Dynamic Lights Only"
+            };
+            ImGui::Combo("RT Debug View", &ov.rtDebugView, kRtDebugLabels, IM_ARRAYSIZE(kRtDebugLabels));
+
+            if (rtChanged) {
+                m_rtSavedNotice = false;
+            }
+            if (ImGui::Button("Reset RT")) {
+                ov.rtEnabled            = true;
+                ov.rtShadows            = true;
+                ov.rtAO                 = true;
+                ov.rtReflections        = true;
+                ov.rtDynamicLights      = true;
+                ov.rtShadowSamples      = 2;
+                ov.rtAOSamples          = 2;
+                ov.rtDebugView          = 0;
+                ov.rtShadowStrength     = 0.85f;
+                ov.rtShadowSoftness     = 0.025f;
+                ov.rtAOStrength         = 0.65f;
+                ov.rtAORadius           = 15.0f;
+                ov.rtReflectionStrength = 0.55f;
+                ov.rtDynLightStrength   = 1.00f;
+                m_rtSavedNotice = false;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Save RT to sw_dx11.ini")) {
+                auto& cfg = Config::Get();
+                cfg.rtEnabled            = ov.rtEnabled;
+                cfg.rtShadows            = ov.rtShadows;
+                cfg.rtAO                 = ov.rtAO;
+                cfg.rtReflections        = ov.rtReflections;
+                cfg.rtDynamicLights      = ov.rtDynamicLights;
+                cfg.rtShadowSamples      = ov.rtShadowSamples;
+                cfg.rtAOSamples          = ov.rtAOSamples;
+                cfg.rtShadowStrength     = ov.rtShadowStrength;
+                cfg.rtShadowSoftness     = ov.rtShadowSoftness;
+                cfg.rtAOStrength         = ov.rtAOStrength;
+                cfg.rtAORadius           = ov.rtAORadius;
+                cfg.rtReflectionStrength = ov.rtReflectionStrength;
+                cfg.rtDynLightStrength   = ov.rtDynLightStrength;
+                cfg.SaveRTSettings();
+                m_rtSavedNotice = true;
+            }
+            if (m_rtSavedNotice) {
+                ImGui::SameLine();
+                ImGui::TextUnformatted("Saved!");
+            }
+        } else {
+            ImGui::TextDisabled("DXR 1.1 requires 64-bit DX12 Bridge backend (DX12_64)");
+        }
+
         if (ImGui::CollapsingHeader("Texture Inspector")) {
             ImGui::InputText("Filter", m_texFilter, sizeof(m_texFilter));
             auto texList = m_backend->GetTextureList();
