@@ -21,7 +21,7 @@ namespace sw {
 class DX12Backend final : public IRenderBackend {
 public:
     static constexpr uint32_t kFrameCount       = 2;
-    static constexpr uint32_t kUploadRingSize   = 32 * 1024 * 1024;
+    static constexpr uint32_t kUploadRingSize   = 64 * 1024 * 1024;
     static constexpr uint32_t kMaxRtvSlots      = 32;
     static constexpr uint32_t kMaxDsvSlots      = 4;
     static constexpr uint32_t kMaxSrvSlots      = 8192;
@@ -264,6 +264,9 @@ private:
     std::vector<RTBuildItem> m_rtBuildItems;
     Float4                   m_frameCameraPosWorld{0.0f, 0.0f, 0.0f, 1.0f};
     bool                     m_flushingUpload = false;
+    uint32_t                 m_frameTlasInstances = 0;
+    uint32_t                 m_frameDynLights = 0;
+    uint32_t                 m_midFrameFlushCount = 0;
     bool                     m_hasSample3DState = false;
     FFPState                 m_sample3DState{};
     PrimitiveType            m_sample3DPrim = PrimitiveType::TriangleList;

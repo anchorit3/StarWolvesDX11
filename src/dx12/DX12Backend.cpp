@@ -332,9 +332,12 @@ void DX12Backend::EnsureCommandListOpen() {
 void DX12Backend::FlushUploadCommands() {
     if (!m_cmdListOpen || !m_cmdList || !m_cmdQueue || m_flushingUpload) return;
     m_flushingUpload = true;
-    FlushQueuedDraws(false);
-    Logger::LogOnce("DX12FlushUpload", LogLevel::Info,
-                    "DX12Backend: mid-frame upload ring flush triggered (32 MB exhausted)");
+    FlushQueuedDraws(true);
+    if (m_midFrameFlushCount < 5u) {
+        ++m_midFrameFlushCount;
+        SW_LOG_INFO("DX12Backend: mid-frame upload ring flush #%u triggered (%u MB exhausted)",
+                    m_midFrameFlushCount, kUploadRingSize / (1024u * 1024u));
+    }
     m_cmdList->Close();
     m_cmdListOpen = false;
     ID3D12CommandList* lists[] = { m_cmdList.Get() };
@@ -1511,7 +1514,9 @@ void DX12Backend::BeginFrame() {
     m_stats.drawCallsUI = 0;
     m_stats.triangles3D = 0;
     m_stats.trianglesUI = 0;
-    m_hasSample3DState  = false;
+    m_frameTlasInstances = 0;
+    m_frameDynLights     = 0;
+    m_hasSample3DState   = false;
     if (m_rt.IsReady()) {
         // Note: Do NOT clear m_queuedCmds/m_rtBuildItems here!
         // The game calls IDirect3DDevice9::Clear BEFORE BeginScene(),
@@ -1750,7 +1755,7 @@ bool DX12Backend::PrepareDrawState(const FFPState& state, PrimitiveType prim, Qu
 }
 
 void DX12Backend::FlushQueuedDraws(bool buildRT) {
-    if (!m_rt.IsReady()) {
+    if (!m_rt.IsReady() || m_queuedCmds.empty()) {
         m_queuedCmds.clear();
         m_rtBuildItems.clear();
         return;
@@ -1777,6 +1782,8 @@ void DX12Backend::FlushQueuedDraws(bool buildRT) {
         }
         m_rt.BuildScene(m_cmdList.Get(), m_frameIdx, m_totalFrames,
                         m_rtBuildItems, m_frameCameraPosWorld, m_overrides, m_fenceValue + 1);
+        m_frameTlasInstances = std::max(m_frameTlasInstances, m_rt.GetLastTlasInstances());
+        m_frameDynLights     = std::max(m_frameDynLights, m_rt.GetLastDynLightCount());
         if (!m_rtBuildItems.empty()) {
             Logger::LogOnce("DXRFirstTLASBuild", LogLevel::Info,
                             "DXR first active TLAS: items=%zu cachedBLAS=%u tlasInstances=%u dynLights=%u",
@@ -2129,14 +2136,61 @@ void DX12Backend::DrawIndexed(PrimitiveType prim, BufferHandle vb, BufferHandle 
     const bool deferred = m_rt.IsReady();
     const bool isCaster = IsRTCasterDraw(state, prim);
 
+    const uint32_t idxCount = PrimCountToVertexCount(prim, primCount);
+    const uint32_t ibElemBytes = gib.desc.index32Bit ? 4u : 2u;
+    const bool hasValidIbCpu = (idxCount > 0) && !gib.cpuData.empty() &&
+                               (static_cast<uint64_t>(startIndex) + idxCount) * ibElemBytes <= gib.cpuData.size();
+
+    auto readRawIdx = [&](uint32_t pos) -> uint32_t {
+        if (gib.desc.index32Bit) {
+            uint32_t v = 0;
+            std::memcpy(&v, gib.cpuData.data() + static_cast<size_t>(pos) * 4u, 4u);
+            return v;
+        }
+        uint16_t v = 0;
+        std::memcpy(&v, gib.cpuData.data() + static_cast<size_t>(pos) * 2u, 2u);
+        return v;
+    };
+
+    bool canSliceVBAndIB = false;
+    uint32_t minRawIdx = UINT32_MAX;
+    int64_t minVert = 0;
+    uint32_t sliceVbBytes = 0;
+    uint32_t sliceIbBytes = 0;
+
+    if (gvb.desc.isDynamic && state.vertexStride > 0 && hasValidIbCpu) {
+        uint32_t maxRawIdx = 0;
+        for (uint32_t k = 0; k < idxCount; ++k) {
+            const uint32_t r = readRawIdx(startIndex + k);
+            if (r < minRawIdx) minRawIdx = r;
+            if (r > maxRawIdx) maxRawIdx = r;
+        }
+        minVert = static_cast<int64_t>(minRawIdx) + baseVertex;
+        const int64_t maxVert = static_cast<int64_t>(maxRawIdx) + baseVertex;
+        if (minVert >= 0 && maxVert >= minVert &&
+            static_cast<uint64_t>(maxVert + 1) * state.vertexStride <= gvb.cpuData.size()) {
+            const uint32_t sliceVertCount = static_cast<uint32_t>(maxVert - minVert + 1);
+            sliceVbBytes = sliceVertCount * state.vertexStride;
+            sliceIbBytes = idxCount * 4u;
+            canSliceVBAndIB = true;
+        }
+    }
+
+    const bool canSliceStaticVBOnlyIB = !canSliceVBAndIB && !gvb.desc.isDynamic && gib.desc.isDynamic && hasValidIbCpu;
+    if (canSliceStaticVBOnlyIB) {
+        sliceIbBytes = idxCount * ibElemBytes;
+    }
+
     const uint32_t stripIdxBytes = (isCaster && (prim == PrimitiveType::TriangleStrip || baseVertex < 0))
         ? (primCount * 3u * 4u)
         : 0u;
     const uint32_t cbBytes = DX12Pipeline::GetTransformCBSize() + DX12Pipeline::GetLightingCBSize() + DX12Pipeline::GetPixelCBSize();
-    const uint32_t neededBytes = cbBytes +
-                                 (gvb.desc.isDynamic ? gvb.desc.sizeBytes : 0u) +
-                                 (gib.desc.isDynamic ? gib.desc.sizeBytes : 0u) +
-                                 stripIdxBytes + 1024u;
+    const uint32_t uploadDataBytes = canSliceVBAndIB
+        ? (sliceVbBytes + sliceIbBytes)
+        : (canSliceStaticVBOnlyIB
+            ? sliceIbBytes
+            : ((gvb.desc.isDynamic ? gvb.desc.sizeBytes : 0u) + (gib.desc.isDynamic ? gib.desc.sizeBytes : 0u)));
+    const uint32_t neededBytes = cbBytes + uploadDataBytes + stripIdxBytes + 1024u;
     if (!EnsureUploadSpace(neededBytes)) return;
 
     QueuedCmd cmd{};
@@ -2165,33 +2219,65 @@ void DX12Backend::DrawIndexed(PrimitiveType prim, BufferHandle vb, BufferHandle 
         return 0;
     };
 
-    const D3D12_GPU_VIRTUAL_ADDRESS vbAddr = getBufVA(gvb);
-    const D3D12_GPU_VIRTUAL_ADDRESS ibAddr = getBufVA(gib);
-    if (!vbAddr || !ibAddr) return;
+    D3D12_VERTEX_BUFFER_VIEW vbv{};
+    D3D12_INDEX_BUFFER_VIEW  ibv{};
+    int32_t  drawBaseVertex = baseVertex;
+    uint32_t drawStartIndex = startIndex;
+    bool     usedDynamicVBSlice = false;
+    bool     usedDynamicIBSlice = false;
 
-    D3D12_VERTEX_BUFFER_VIEW vbv{vbAddr, gvb.desc.sizeBytes, state.vertexStride};
-    D3D12_INDEX_BUFFER_VIEW ibv{
-        ibAddr,
-        gib.desc.sizeBytes,
-        gib.desc.index32Bit ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT
-    };
+    if (canSliceVBAndIB) {
+        auto vbAlloc = AllocateUpload(sliceVbBytes, 16);
+        auto ibAlloc = AllocateUpload(sliceIbBytes, 16);
+        if (!vbAlloc.cpu || !ibAlloc.cpu) return;
+
+        std::memcpy(vbAlloc.cpu, gvb.cpuData.data() + static_cast<size_t>(minVert) * state.vertexStride, sliceVbBytes);
+        auto* dstIdx = reinterpret_cast<uint32_t*>(ibAlloc.cpu);
+        for (uint32_t k = 0; k < idxCount; ++k) {
+            dstIdx[k] = readRawIdx(startIndex + k) - minRawIdx;
+        }
+
+        vbv = {vbAlloc.gpuVA, sliceVbBytes, state.vertexStride};
+        ibv = {ibAlloc.gpuVA, sliceIbBytes, DXGI_FORMAT_R32_UINT};
+        drawBaseVertex = 0;
+        drawStartIndex = 0;
+        usedDynamicVBSlice = true;
+        usedDynamicIBSlice = true;
+    } else if (canSliceStaticVBOnlyIB) {
+        const D3D12_GPU_VIRTUAL_ADDRESS vbAddr = getBufVA(gvb);
+        if (!vbAddr) return;
+        auto ibAlloc = AllocateUpload(sliceIbBytes, 16);
+        if (!ibAlloc.cpu) return;
+        std::memcpy(ibAlloc.cpu, gib.cpuData.data() + static_cast<size_t>(startIndex) * ibElemBytes, sliceIbBytes);
+
+        vbv = {vbAddr, gvb.desc.sizeBytes, state.vertexStride};
+        ibv = {ibAlloc.gpuVA, sliceIbBytes, gib.desc.index32Bit ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT};
+        drawStartIndex = 0;
+        usedDynamicIBSlice = true;
+    } else {
+        const D3D12_GPU_VIRTUAL_ADDRESS vbAddr = getBufVA(gvb);
+        const D3D12_GPU_VIRTUAL_ADDRESS ibAddr = getBufVA(gib);
+        if (!vbAddr || !ibAddr) return;
+        vbv = {vbAddr, gvb.desc.sizeBytes, state.vertexStride};
+        ibv = {ibAddr, gib.desc.sizeBytes, gib.desc.index32Bit ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT};
+    }
 
     if (deferred) {
         cmd.vbv = vbv;
         cmd.ibv = ibv;
         cmd.hasIB = true;
         cmd.topology = ToD3D12Topology(prim);
-        cmd.vertexOrIndexCount = PrimCountToVertexCount(prim, primCount);
-        cmd.startVertexOrIndex = startIndex;
-        cmd.baseVertex = baseVertex;
+        cmd.vertexOrIndexCount = idxCount;
+        cmd.startVertexOrIndex = drawStartIndex;
+        cmd.baseVertex = drawBaseVertex;
         m_queuedCmds.push_back(cmd);
 
         if (isCaster) {
             RTBuildItem item{};
-            item.vbHandle     = gvb.desc.isDynamic ? 0 : vb;
-            item.vbIsDynamic  = gvb.desc.isDynamic;
-            item.vbGpuVA      = vbAddr;
-            item.vbSizeBytes  = gvb.desc.sizeBytes;
+            item.vbHandle     = (gvb.desc.isDynamic || usedDynamicVBSlice) ? 0 : vb;
+            item.vbIsDynamic  = gvb.desc.isDynamic || usedDynamicVBSlice;
+            item.vbGpuVA      = vbv.BufferLocation;
+            item.vbSizeBytes  = vbv.SizeInBytes;
             item.vertexStride = state.vertexStride;
             item.world        = state.world;
 
@@ -2205,20 +2291,13 @@ void DX12Backend::DrawIndexed(PrimitiveType prim, BufferHandle vb, BufferHandle 
             item.emissiveAndPad  = state.material.emissive;
             item.centerAndRadius = {state.world.m[3][0], state.world.m[3][1], state.world.m[3][2], 10.0f};
 
-            if ((prim == PrimitiveType::TriangleStrip || baseVertex < 0) && !gib.cpuData.empty()) {
-                auto readIdx = [&](uint32_t pos) -> int32_t {
-                    if (gib.desc.index32Bit) {
-                        const uint32_t byteOff = pos * 4u;
-                        if (byteOff + 4u > gib.cpuData.size()) return -1;
-                        uint32_t v = 0;
-                        std::memcpy(&v, gib.cpuData.data() + byteOff, 4);
-                        return static_cast<int32_t>(v) + baseVertex;
+            if ((prim == PrimitiveType::TriangleStrip || drawBaseVertex < 0) && hasValidIbCpu) {
+                auto readExpandedIdx = [&](uint32_t k) -> int32_t {
+                    const uint32_t raw = readRawIdx(startIndex + k);
+                    if (usedDynamicVBSlice) {
+                        return static_cast<int32_t>(raw - minRawIdx);
                     }
-                    const uint32_t byteOff = pos * 2u;
-                    if (byteOff + 2u > gib.cpuData.size()) return -1;
-                    uint16_t v = 0;
-                    std::memcpy(&v, gib.cpuData.data() + byteOff, 2);
-                    return static_cast<int32_t>(v) + baseVertex;
+                    return static_cast<int32_t>(raw) + baseVertex;
                 };
 
                 auto triAlloc = AllocateUpload(primCount * 3u * 4u, 16);
@@ -2228,13 +2307,13 @@ void DX12Backend::DrawIndexed(PrimitiveType prim, BufferHandle vb, BufferHandle 
                     for (uint32_t k = 0; k < primCount; ++k) {
                         int32_t i0 = 0, i1 = 0, i2 = 0;
                         if (prim == PrimitiveType::TriangleStrip) {
-                            i0 = readIdx(startIndex + k);
-                            i1 = readIdx(startIndex + k + ((k & 1u) ? 2u : 1u));
-                            i2 = readIdx(startIndex + k + ((k & 1u) ? 1u : 2u));
+                            i0 = readExpandedIdx(k);
+                            i1 = readExpandedIdx(k + ((k & 1u) ? 2u : 1u));
+                            i2 = readExpandedIdx(k + ((k & 1u) ? 1u : 2u));
                         } else {
-                            i0 = readIdx(startIndex + k * 3u + 0u);
-                            i1 = readIdx(startIndex + k * 3u + 1u);
-                            i2 = readIdx(startIndex + k * 3u + 2u);
+                            i0 = readExpandedIdx(k * 3u + 0u);
+                            i1 = readExpandedIdx(k * 3u + 1u);
+                            i2 = readExpandedIdx(k * 3u + 2u);
                         }
                         if (i0 >= 0 && i1 >= 0 && i2 >= 0 && i0 != i1 && i1 != i2 && i2 != i0) {
                             dst[validTris * 3 + 0] = static_cast<uint32_t>(i0);
@@ -2252,32 +2331,38 @@ void DX12Backend::DrawIndexed(PrimitiveType prim, BufferHandle vb, BufferHandle 
                     item.baseVertex = 0;
                     item.primCount = validTris;
                 }
-            } else if (baseVertex >= 0) {
+            } else if (drawBaseVertex >= 0) {
                 item.hasIB = true;
-                item.ibHandle = gib.desc.isDynamic ? 0 : ib;
-                item.ibIsDynamic = gib.desc.isDynamic;
-                item.ibGpuVA = ibAddr;
-                item.ibSizeBytes = gib.desc.sizeBytes;
-                item.index32 = gib.desc.index32Bit;
-                item.startIndexOrVertex = startIndex;
-                item.baseVertex = baseVertex;
+                item.ibHandle = (gib.desc.isDynamic || usedDynamicIBSlice) ? 0 : ib;
+                item.ibIsDynamic = gib.desc.isDynamic || usedDynamicIBSlice;
+                item.ibGpuVA = ibv.BufferLocation;
+                item.ibSizeBytes = ibv.SizeInBytes;
+                item.index32 = (ibv.Format == DXGI_FORMAT_R32_UINT);
+                item.startIndexOrVertex = drawStartIndex;
+                item.baseVertex = drawBaseVertex;
                 item.primCount = primCount;
             }
             if (item.primCount > 0) {
                 m_rtBuildItems.push_back(item);
             }
         } else {
-            const uint32_t availVerts = (gvb.desc.isDynamic && state.vertexStride > 0)
-                ? static_cast<uint32_t>(gvb.cpuData.size() / state.vertexStride)
-                : 0u;
-            TryRecordRTLightCandidate(state, gvb.desc.isDynamic ? gvb.cpuData.data() : nullptr,
-                                      availVerts, state.vertexStride, baseVertex >= 0 ? static_cast<uint32_t>(baseVertex) : 0u);
+            if (usedDynamicVBSlice && state.vertexStride > 0) {
+                const uint32_t sliceVerts = sliceVbBytes / state.vertexStride;
+                TryRecordRTLightCandidate(state, gvb.cpuData.data() + static_cast<size_t>(minVert) * state.vertexStride,
+                                          sliceVerts, state.vertexStride, 0u);
+            } else {
+                const uint32_t availVerts = (gvb.desc.isDynamic && state.vertexStride > 0)
+                    ? static_cast<uint32_t>(gvb.cpuData.size() / state.vertexStride)
+                    : 0u;
+                TryRecordRTLightCandidate(state, gvb.desc.isDynamic ? gvb.cpuData.data() : nullptr,
+                                          availVerts, state.vertexStride, baseVertex >= 0 ? static_cast<uint32_t>(baseVertex) : 0u);
+            }
         }
     } else {
         m_cmdList->IASetVertexBuffers(0, 1, &vbv);
         m_cmdList->IASetIndexBuffer(&ibv);
         m_cmdList->IASetPrimitiveTopology(ToD3D12Topology(prim));
-        m_cmdList->DrawIndexedInstanced(PrimCountToVertexCount(prim, primCount), 1, startIndex, baseVertex, 0);
+        m_cmdList->DrawIndexedInstanced(idxCount, 1, drawStartIndex, drawBaseVertex, 0);
     }
     RecordDrawStats(prim, primCount, state.renderPass);
 }
@@ -2447,8 +2532,8 @@ void DX12Backend::EndFrameAndPresent(const std::function<void()>& overlayCallbac
         FlushQueuedDraws(true);
         m_stats.dxrTier         = m_dxrTier;
         m_stats.rtBlasCount     = m_rt.GetCachedBlasCount();
-        m_stats.rtTlasInstances = m_rt.GetLastTlasInstances();
-        m_stats.rtDynamicLights = m_rt.GetLastDynLightCount();
+        m_stats.rtTlasInstances = m_frameTlasInstances;
+        m_stats.rtDynamicLights = m_frameDynLights;
     } else {
         m_stats.dxrTier         = 0;
         m_stats.rtBlasCount     = 0;
@@ -2542,8 +2627,8 @@ void DX12Backend::EndFrameHeadless(uint64_t waitClientFenceVal, uint64_t& outHos
         FlushQueuedDraws(true);
         m_stats.dxrTier         = m_dxrTier;
         m_stats.rtBlasCount     = m_rt.GetCachedBlasCount();
-        m_stats.rtTlasInstances = m_rt.GetLastTlasInstances();
-        m_stats.rtDynamicLights = m_rt.GetLastDynLightCount();
+        m_stats.rtTlasInstances = m_frameTlasInstances;
+        m_stats.rtDynamicLights = m_frameDynLights;
     } else {
         m_stats.dxrTier         = 0;
         m_stats.rtBlasCount     = 0;
