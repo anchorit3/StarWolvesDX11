@@ -4,7 +4,9 @@ setlocal
 set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%..") do set "ROOT=%%~fI"
 
-set "GAME_DIR=g:\SteamLibrary\steamapps\common\Star Wolves"
+call "%SCRIPT_DIR%_find_game.bat" "%~1"
+if errorlevel 1 exit /b 1
+
 set "BACKUP_DIR=%GAME_DIR%\backup_dxvk"
 set "DLL_SRC=%ROOT%\build\d3d9.dll"
 

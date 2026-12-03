@@ -1,7 +1,10 @@
 @echo off
 setlocal
 
-set "GAME_DIR=g:\SteamLibrary\steamapps\common\Star Wolves"
+set "SCRIPT_DIR=%~dp0"
+call "%SCRIPT_DIR%_find_game.bat" "%~1"
+if errorlevel 1 exit /b 1
+
 set "BACKUP_DIR=%GAME_DIR%\backup_dxvk"
 
 if not exist "%BACKUP_DIR%" (

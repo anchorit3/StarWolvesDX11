@@ -42,8 +42,8 @@ ShaderPath=shaders\ffp_uber.hlsl
 ## Building & Deploying
 
 ### Requirements
-- Visual Studio 2026 (`-A Win32` / x86 toolset)
-- Windows SDK (`10.0.26100.0` or compatible)
+- Visual Studio 2022 or newer (C++ Desktop / Win32 x86 toolset, auto-detected via `vswhere.exe`)
+- Windows SDK (`10.0`+)
 - CMake 3.20+ and Git (dependencies `Dear ImGui v1.91.8` and `MinHook v1.3.3` are fetched automatically via `FetchContent`)
 
 ### Commands
@@ -52,9 +52,11 @@ ShaderPath=shaders\ffp_uber.hlsl
    scripts\build.bat
    ```
    Output: `build\d3d9.dll`
-2. Deploy to Star Wolves directory (backs up any existing `d3d9.dll`/`dxgi.dll` to `backup_dxvk\`):
+2. Deploy to Star Wolves directory (auto-detects Steam/GOG install or accepts a path argument / `STARWOLVES_DIR`; backs up any existing `d3d9.dll`/`dxgi.dll` to `backup_dxvk\`):
    ```bat
    scripts\deploy.bat
+   REM or specify path manually:
+   scripts\deploy.bat "C:\Games\Star Wolves"
    ```
 3. Restore original backed-up DXVK files:
    ```bat
