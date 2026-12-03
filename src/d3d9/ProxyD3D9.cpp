@@ -4,6 +4,7 @@
 #include "../config/Config.h"
 #include "../config/Logger.h"
 
+#include <algorithm>
 #include <cstring>
 #include <float.h>
 #include <memory>
@@ -13,10 +14,24 @@ namespace sw {
 ProxyD3D9::ProxyD3D9() {
     if (!DX11Backend::QueryAdapterModes(m_modes, m_adapterDesc)) {
         m_modes = {
-            {800, 600}, {1024, 768}, {1280, 720}, {1280, 1024},
+            {1024, 768}, {1280, 720}, {1280, 1024},
             {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160}
         };
         m_adapterDesc = "Direct3D 11 Adapter";
+    } else {
+        std::vector<std::pair<uint32_t, uint32_t>> filtered;
+        filtered.reserve(m_modes.size());
+        for (const auto& m : m_modes) {
+            if (m.first >= 1024 && m.second >= 720) {
+                filtered.push_back(m);
+            }
+        }
+        if (!filtered.empty()) {
+            m_modes = std::move(filtered);
+        }
+        std::sort(m_modes.begin(), m_modes.end(), [](const auto& a, const auto& b) {
+            return (a.first != b.first) ? (a.first < b.first) : (a.second < b.second);
+        });
     }
     SW_LOG_INFO("ProxyD3D9 initialized (%zu display modes, adapter='%s')",
                 m_modes.size(), m_adapterDesc.c_str());
@@ -129,7 +144,7 @@ HRESULT STDMETHODCALLTYPE ProxyD3D9::GetAdapterIdentifier(UINT Adapter, DWORD, D
 
 UINT STDMETHODCALLTYPE ProxyD3D9::GetAdapterModeCount(UINT Adapter, D3DFORMAT Format) {
     if (Adapter != 0) return 0;
-    if (Format == D3DFMT_X8R8G8B8 || Format == D3DFMT_A8R8G8B8 || Format == D3DFMT_R5G6B5) {
+    if (Format == D3DFMT_X8R8G8B8) {
         return static_cast<UINT>(m_modes.size());
     }
     return 0;
@@ -137,7 +152,7 @@ UINT STDMETHODCALLTYPE ProxyD3D9::GetAdapterModeCount(UINT Adapter, D3DFORMAT Fo
 
 HRESULT STDMETHODCALLTYPE ProxyD3D9::EnumAdapterModes(UINT Adapter, D3DFORMAT Format, UINT Mode, D3DDISPLAYMODE* pMode) {
     if (Adapter != 0 || !pMode || Mode >= m_modes.size()) return D3DERR_INVALIDCALL;
-    if (Format != D3DFMT_X8R8G8B8 && Format != D3DFMT_A8R8G8B8 && Format != D3DFMT_R5G6B5) {
+    if (Format != D3DFMT_X8R8G8B8) {
         return D3DERR_NOTAVAILABLE;
     }
     pMode->Width = m_modes[Mode].first;

@@ -15,6 +15,7 @@
   - `Per-Monitor DPI Aware v2` + DXGI Flip Model (`DXGI_SWAP_EFFECT_FLIP_DISCARD`, tearing support).
   - Decouples physical 3D rendering resolution (`3840x2160` on 4K displays, or custom `RenderWidth`/`RenderHeight`) from the virtual UI/mouse coordinate space (`UIScale=0.0` auto-calculates `physH / 1080.0`, i.e., `2.0x` -> `1920x1080` virtual at 4K).
   - Scales `D3D11_VIEWPORT` and scissor rects cleanly so 3D scenes, hangar 3D ship previews, 3D-to-2D tactical ship brackets, menus, fonts, and DirectInput8 cursor clamping remain aligned.
+  - Unlocks all 32-bit monitor resolutions (`>= 1024x720`) directly in the game's native **Options** menu (`0x00508417`) and syncs changes (`0x00406AD0`) with `sw_dx11.ini`.
   - Converts `DISCL_EXCLUSIVE` to `DISCL_NONEXCLUSIVE` in Borderless mode (`0x00423260`) for smooth Alt+Tab.
 - **Built-in Engine Bugfix (`Layer 0x17`)**:
   - Hooks `StarWolves.exe` Layer `0x17` constructor (`0x00428290`) to initialize the uninitialized `m_bUpdate` flag (`+0x1C`), permanently fixing the classic Windows 10/11 bug where lasers/projectiles freeze mid-air and enemies become invulnerable without requiring Windows XP/98 compatibility mode.

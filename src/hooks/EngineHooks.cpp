@@ -6,6 +6,7 @@
 #include <MinHook.h>
 #include <Windows.h>
 #include <atomic>
+#include <cstring>
 
 namespace sw {
 
@@ -20,6 +21,8 @@ constexpr uintptr_t kAddrRenderAllLayers    = 0x00427550;
 constexpr uintptr_t kAddrLayer17Ctor        = 0x00428290;
 constexpr uintptr_t kAddrSetDeviceCoopLevel = 0x00423260;
 constexpr uintptr_t kAddrInputPoll          = 0x00423EF0;
+constexpr uintptr_t kAddrChangeResolution   = 0x00406AD0;
+constexpr uintptr_t kAddrResFilterPatch     = 0x00508417;
 
 using FnLoadTexture        = void*    (__thiscall*)(void* thisPtr, const char* path);
 using FnLoadTextureEx      = void*    (__thiscall*)(void* thisPtr, const char* path, void* params);
@@ -27,6 +30,7 @@ using FnRenderAllLayers    = void     (__thiscall*)(void* thisPtr, uint32_t para
 using FnLayer17Ctor        = void*    (__thiscall*)(void* thisPtr, void* sceneMgr);
 using FnSetDeviceCoopLevel = int      (__thiscall*)(void* thisPtr, int deviceId, uint32_t flags);
 using FnInputPoll          = uint32_t (__thiscall*)(void* thisPtr, int deviceId, float dt);
+using FnChangeResolution   = uint32_t (__thiscall*)(void* thisPtr, uint32_t fullscreen, uint32_t width, uint32_t height, uint32_t bpp);
 
 FnLoadTexture        g_origLoadTexture = nullptr;
 FnLoadTextureEx      g_origLoadTextureEx = nullptr;
@@ -34,8 +38,11 @@ FnRenderAllLayers    g_origRenderAllLayers = nullptr;
 FnLayer17Ctor        g_origLayer17Ctor = nullptr;
 FnSetDeviceCoopLevel g_origSetDeviceCoopLevel = nullptr;
 FnInputPoll          g_origInputPoll = nullptr;
+FnChangeResolution   g_origChangeResolution = nullptr;
 
 bool g_installed = false;
+uint8_t g_origResFilterBytes[5] = {};
+bool g_resFilterPatched = false;
 thread_local std::string g_loadingTexPath;
 thread_local bool g_in3DLayer = false;
 std::atomic<uint64_t> g_layerRenderCount{0};
@@ -123,6 +130,42 @@ uint32_t __fastcall Hook_InputPoll(void* ecx, void*, int deviceId, float dt) {
     return ret;
 }
 
+uint32_t __fastcall Hook_ChangeResolution(void* ecx, void*, uint32_t fullscreen, uint32_t width, uint32_t height, uint32_t bpp) {
+    if (width >= 800 && height >= 600) {
+        auto& cfg = Config::Get();
+        cfg.renderWidth = width;
+        cfg.renderHeight = height;
+        cfg.borderlessWindowed = (fullscreen != 0);
+        cfg.SaveDisplaySettings();
+        SW_LOG_INFO("Options ChangeResolution: %ux%u %u-bit fullscreen=%u -> saved to sw_dx11.ini",
+                    width, height, bpp, fullscreen);
+    }
+    return g_origChangeResolution(ecx, fullscreen, width, height, bpp);
+}
+
+void PatchResolutionFilter() {
+    auto* ptr = reinterpret_cast<uint8_t*>(kAddrResFilterPatch);
+    static constexpr uint8_t kExpected[5] = { 0x85, 0xED, 0x7C, 0x09, 0x3B };
+    static constexpr uint8_t kJump[5]     = { 0xE9, 0x90, 0x00, 0x00, 0x00 };
+
+    if (std::memcmp(ptr, kExpected, sizeof(kExpected)) != 0) {
+        SW_LOG_ERROR("OptionsWindow resolution filter bytes mismatch @ 0x%08X; patch skipped",
+                     static_cast<uint32_t>(kAddrResFilterPatch));
+        return;
+    }
+
+    DWORD oldProt = 0;
+    if (VirtualProtect(ptr, sizeof(kJump), PAGE_EXECUTE_READWRITE, &oldProt)) {
+        std::memcpy(g_origResFilterBytes, ptr, sizeof(g_origResFilterBytes));
+        std::memcpy(ptr, kJump, sizeof(kJump));
+        VirtualProtect(ptr, sizeof(kJump), oldProt, &oldProt);
+        FlushInstructionCache(GetCurrentProcess(), ptr, sizeof(kJump));
+        g_resFilterPatched = true;
+        SW_LOG_INFO("Unlocked all 32-bit resolutions in OptionsWindow @ 0x%08X",
+                    static_cast<uint32_t>(kAddrResFilterPatch));
+    }
+}
+
 bool VerifyStarWolvesExePE() {
     HMODULE exeMod = GetModuleHandleA(nullptr);
     if (!exeMod) return false;
@@ -184,6 +227,9 @@ bool EngineHooks::Install() {
     ok &= createAndEnable(kAddrLayer17Ctor,        reinterpret_cast<void*>(&Hook_Layer17Ctor),        reinterpret_cast<void**>(&g_origLayer17Ctor),        "Layer17Ctor");
     ok &= createAndEnable(kAddrSetDeviceCoopLevel, reinterpret_cast<void*>(&Hook_SetDeviceCoopLevel), reinterpret_cast<void**>(&g_origSetDeviceCoopLevel), "SetDeviceCoopLevel");
     ok &= createAndEnable(kAddrInputPoll,          reinterpret_cast<void*>(&Hook_InputPoll),          reinterpret_cast<void**>(&g_origInputPoll),          "InputPoll");
+    ok &= createAndEnable(kAddrChangeResolution,   reinterpret_cast<void*>(&Hook_ChangeResolution),   reinterpret_cast<void**>(&g_origChangeResolution),   "ChangeResolution");
+
+    PatchResolutionFilter();
 
     g_installed = ok;
     if (!ok) {
@@ -194,6 +240,16 @@ bool EngineHooks::Install() {
 
 void EngineHooks::Uninstall() {
     if (!g_installed) return;
+    if (g_resFilterPatched) {
+        auto* ptr = reinterpret_cast<uint8_t*>(kAddrResFilterPatch);
+        DWORD oldProt = 0;
+        if (VirtualProtect(ptr, sizeof(g_origResFilterBytes), PAGE_EXECUTE_READWRITE, &oldProt)) {
+            std::memcpy(ptr, g_origResFilterBytes, sizeof(g_origResFilterBytes));
+            VirtualProtect(ptr, sizeof(g_origResFilterBytes), oldProt, &oldProt);
+            FlushInstructionCache(GetCurrentProcess(), ptr, sizeof(g_origResFilterBytes));
+        }
+        g_resFilterPatched = false;
+    }
     MH_DisableHook(MH_ALL_HOOKS);
     MH_Uninitialize();
     g_installed = false;

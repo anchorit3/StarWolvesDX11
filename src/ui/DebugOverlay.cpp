@@ -256,9 +256,20 @@ void DebugOverlay::Render() {
             Config::Get().SaveDisplaySettings();
             m_savedNotice = true;
         }
+        ImGui::SameLine();
+        if (ImGui::Button("Reset Auto Native")) {
+            auto& cfg = Config::Get();
+            cfg.renderWidth = 0;
+            cfg.renderHeight = 0;
+            cfg.borderlessWindowed = true;
+            cfg.uiScale = 0.0f;
+            m_scalePresetIdx = 0;
+            cfg.SaveDisplaySettings();
+            m_savedNotice = true;
+        }
         if (m_savedNotice) {
             ImGui::SameLine();
-            ImGui::TextUnformatted("Saved! Restart game to apply UI scale.");
+            ImGui::TextUnformatted("Saved! Restart game to apply.");
         }
 
         ImGui::SeparatorText("Pass Breakdown");
