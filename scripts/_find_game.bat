@@ -2,6 +2,8 @@
 REM Helper script to resolve GAME_DIR without setlocal so the caller receives %GAME_DIR%.
 
 set "GAME_DIR="
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+set "GAME_PATH_FILE=%ROOT%\game_path.txt"
 
 REM 1. Explicit CLI argument
 if not "%~1"=="" (
@@ -15,14 +17,16 @@ if defined STARWOLVES_DIR (
     goto :validate
 )
 
-REM 3. Optional gitignored local_paths.bat (e.g., set "GAME_DIR=...")
-if exist "%~dp0local_paths.bat" (
-    call "%~dp0local_paths.bat"
+REM 3. Plain-text game_path.txt in repository root (first non-comment line)
+if exist "%GAME_PATH_FILE%" (
+    for /f "usebackq eol=# tokens=* delims=" %%L in ("%GAME_PATH_FILE%") do (
+        call :check_line "%%~L"
+    )
     if defined GAME_DIR goto :validate
 )
 
-REM 4. Auto-detect across common Steam / GOG paths on drives C..J
-for %%D in (C D E F G H I J) do (
+REM 4. Auto-detect across common Steam / GOG paths on drives C..Z
+for %%D in (C D E F G H I J K L M N O P Q R S T U V W X Y Z) do (
     if exist "%%D:\SteamLibrary\steamapps\common\Star Wolves\StarWolves.exe" (
         set "GAME_DIR=%%D:\SteamLibrary\steamapps\common\Star Wolves"
         goto :validate
@@ -57,9 +61,23 @@ if not exist "%GAME_DIR%\StarWolves.exe" goto :notfound
 echo === Target game directory: "%GAME_DIR%" ===
 exit /b 0
 
+:check_line
+if "%~1"=="" goto :eof
+set "CAND=%~1"
+if "%CAND:~0,1%"==";" goto :eof
+if "%CAND:~0,1%"=="#" goto :eof
+if not defined GAME_DIR set "GAME_DIR=%CAND%"
+goto :eof
+
 :notfound
+if not exist "%GAME_PATH_FILE%" (
+    > "%GAME_PATH_FILE%" echo # Paste the full path to your Star Wolves folder ^(containing StarWolves.exe^) on a line below:
+    >> "%GAME_PATH_FILE%" echo # Example: C:\Program Files ^(x86^)\Steam\steamapps\common\Star Wolves
+    echo === Created "%GAME_PATH_FILE%" ===
+)
 echo [ERROR] Could not locate Star Wolves directory (StarWolves.exe not found).
-echo Pass the game folder as an argument:
+echo Paste your game folder path into:
+echo   "%GAME_PATH_FILE%"
+echo Or pass it as an argument:
 echo   %~nx0 "C:\Path\To\Star Wolves"
-echo Or set STARWOLVES_DIR environment variable, or create scripts\local_paths.bat.
 exit /b 1

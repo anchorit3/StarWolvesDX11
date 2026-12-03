@@ -6,4 +6,4 @@ build/
 *.lib
 .vs/
 out/
-scripts/local_paths.bat
+game_path.txt

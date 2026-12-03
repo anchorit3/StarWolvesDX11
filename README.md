@@ -52,7 +52,7 @@ ShaderPath=shaders\ffp_uber.hlsl
    scripts\build.bat
    ```
    Output: `build\d3d9.dll`
-2. Deploy to Star Wolves directory (auto-detects Steam/GOG install or accepts a path argument / `STARWOLVES_DIR`; backs up any existing `d3d9.dll`/`dxgi.dll` to `backup_dxvk\`):
+2. Deploy to Star Wolves directory (auto-detects Steam/GOG install; if not found, creates `game_path.txt` where you can paste your path — or copy `game_path.example.txt` to `game_path.txt`, pass a path argument, or set `STARWOLVES_DIR`. Backs up any existing `d3d9.dll`/`dxgi.dll` to `backup_dxvk\`):
    ```bat
    scripts\deploy.bat
    REM or specify path manually:
