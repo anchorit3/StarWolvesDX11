@@ -26,7 +26,8 @@ HMODULE LoadSystemDLL(const char* dllName) {
 uint32_t ComputeMipDataBytes(RHIFormat fmt, uint32_t baseW, uint32_t baseH, uint32_t mip, uint32_t rowPitch) {
     const uint32_t mipH = std::max(1u, baseH >> mip);
     (void)baseW;
-    if (fmt == RHIFormat::BC1_UNorm || fmt == RHIFormat::BC2_UNorm || fmt == RHIFormat::BC3_UNorm) {
+    if (fmt == RHIFormat::BC1_UNorm || fmt == RHIFormat::BC2_UNorm ||
+        fmt == RHIFormat::BC3_UNorm || fmt == RHIFormat::BC7_UNorm) {
         const uint32_t blockRows = std::max(1u, (mipH + 3u) / 4u);
         return blockRows * rowPitch;
     }

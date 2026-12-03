@@ -50,6 +50,10 @@ struct Config {
     float rtReflectionStrength = 0.55f;
     float rtDynLightStrength = 1.00f;
 
+    bool enableTextureOverrides = false;
+    std::string textureOverrideDir = "textures_hd";
+    bool overrideInterfaceTextures = true;
+
     std::string dllDirectory;
 
     static Config& Get();
@@ -59,6 +63,7 @@ struct Config {
     void SaveHDRSettings() const;
     void SaveLightingSettings() const;
     void SaveRTSettings() const;
+    void SaveTextureSettings() const;
     std::string ResolvePath(const std::string& relativeOrAbsolute) const;
 
     static void ComputeResolutions(

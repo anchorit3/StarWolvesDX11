@@ -20,6 +20,7 @@ public:
     ~ProxyDevice9();
 
     IRenderBackend* GetBackend() const { return m_backend.get(); }
+    void SyncBoundTextureHandles();
 
     // IUnknown
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObj) override;

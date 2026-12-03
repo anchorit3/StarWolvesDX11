@@ -132,6 +132,12 @@ void Config::LoadFromDirectory(const std::string& directory) {
 
     GetPrivateProfileStringA("RayTracing", "RTDynLightStrength", "1.00", floatBuf, sizeof(floatBuf), iniPath.c_str());
     rtDynLightStrength = std::strtof(floatBuf, nullptr);
+
+    enableTextureOverrides    = GetPrivateProfileIntA("Textures", "EnableTextureOverrides", 0, iniPath.c_str()) != 0;
+    char texDirBuf[MAX_PATH] = {};
+    GetPrivateProfileStringA("Textures", "TextureOverrideDir", "textures_hd", texDirBuf, MAX_PATH, iniPath.c_str());
+    textureOverrideDir        = texDirBuf;
+    overrideInterfaceTextures = GetPrivateProfileIntA("Textures", "OverrideInterfaceTextures", 1, iniPath.c_str()) != 0;
 }
 
 void Config::SaveHDRSettings() const {
@@ -214,6 +220,13 @@ void Config::SaveRTSettings() const {
 
     std::snprintf(buf, sizeof(buf), "%.2f", rtDynLightStrength);
     WritePrivateProfileStringA("RayTracing", "RTDynLightStrength", buf, iniPath.c_str());
+}
+
+void Config::SaveTextureSettings() const {
+    const std::string iniPath = dllDirectory + "sw_dx11.ini";
+    WritePrivateProfileStringA("Textures", "EnableTextureOverrides", enableTextureOverrides ? "1" : "0", iniPath.c_str());
+    WritePrivateProfileStringA("Textures", "TextureOverrideDir", textureOverrideDir.c_str(), iniPath.c_str());
+    WritePrivateProfileStringA("Textures", "OverrideInterfaceTextures", overrideInterfaceTextures ? "1" : "0", iniPath.c_str());
 }
 
 void Config::SaveDisplaySettings() const {

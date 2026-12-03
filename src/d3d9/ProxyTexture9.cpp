@@ -1,13 +1,21 @@
 #include "ProxyTexture9.h"
 #include "ProxyDevice9.h"
+#include "TextureOverride.h"
+#include "../config/Logger.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <mutex>
+#include <unordered_set>
 
 namespace sw {
 
 namespace {
+
+std::mutex g_liveTexMutex;
+std::unordered_set<ProxyTexture9*> g_liveGpuTextures;
+std::atomic<bool> g_pendingOverrideRefresh{false};
 
 bool ContainsCaseInsensitive(const std::string& haystack, const char* needle) {
     if (haystack.empty() || !needle) return false;
@@ -225,19 +233,33 @@ ProxyTexture9::ProxyTexture9(ProxyDevice9* dev, UINT width, UINT height, UINT le
 
     // Create GPU texture for DEFAULT / MANAGED pools (SYSTEMMEM / SCRATCH are CPU-only staging)
     if (pool != D3DPOOL_SYSTEMMEM && pool != D3DPOOL_SCRATCH && m_device && m_device->GetBackend()) {
-        TextureDesc td{};
-        td.width = m_width;
-        td.height = m_height;
-        td.mipLevels = m_levels;
-        td.format = D3DFormatToRHI(format);
-        td.isRenderTarget = (usage & D3DUSAGE_RENDERTARGET) != 0;
-        td.isDynamic = (usage & D3DUSAGE_DYNAMIC) != 0;
-        td.debugName = m_debugName;
-        m_handle = m_device->GetBackend()->CreateTexture(td);
+        {
+            std::lock_guard<std::mutex> lock(g_liveTexMutex);
+            g_liveGpuTextures.insert(this);
+        }
+        if (!TryApplyOverride(false)) {
+            TextureDesc td{};
+            td.width = m_width;
+            td.height = m_height;
+            td.mipLevels = m_levels;
+            td.format = D3DFormatToRHI(format);
+            td.isRenderTarget = (usage & D3DUSAGE_RENDERTARGET) != 0;
+            td.isDynamic = (usage & D3DUSAGE_DYNAMIC) != 0;
+            td.debugName = m_debugName;
+            m_handle = m_device->GetBackend()->CreateTexture(td);
+        }
     }
 }
 
 ProxyTexture9::~ProxyTexture9() {
+    {
+        std::lock_guard<std::mutex> lock(g_liveTexMutex);
+        g_liveGpuTextures.erase(this);
+    }
+    if (m_isOverridden) {
+        TextureOverrideManager::Get().OnOverrideDestroyed();
+        m_isOverridden = false;
+    }
     if (m_device && m_device->GetBackend() && m_handle != 0) {
         m_device->GetBackend()->DestroyTexture(m_handle);
         m_handle = 0;
@@ -314,7 +336,146 @@ HRESULT STDMETHODCALLTYPE ProxyTexture9::UnlockRect(UINT Level) {
 
 HRESULT STDMETHODCALLTYPE ProxyTexture9::AddDirtyRect(const RECT*) { return D3D_OK; }
 
+bool ProxyTexture9::TryApplyOverride(bool forceReload) {
+    if ((m_isOverridden && !forceReload) || m_debugName.empty() || !m_device || !m_device->GetBackend()) {
+        return false;
+    }
+    if ((m_usage & D3DUSAGE_RENDERTARGET) != 0 || (m_usage & D3DUSAGE_DYNAMIC) != 0) {
+        return false;
+    }
+
+    LoadedDDSTexture dds{};
+    if (!TextureOverrideManager::Get().TryLoadOverride(m_debugName, dds)) {
+        return false;
+    }
+
+    auto* backend = m_device->GetBackend();
+    TextureDesc td{};
+    td.width = dds.width;
+    td.height = dds.height;
+    td.mipLevels = dds.mipLevels;
+    td.format = dds.format;
+    td.isRenderTarget = false;
+    td.isDynamic = false;
+    td.debugName = m_debugName;
+
+    const TextureHandle newHandle = backend->CreateTexture(td);
+    if (newHandle == 0) {
+        return false;
+    }
+
+    if (m_handle != 0) {
+        backend->DestroyTexture(m_handle);
+    }
+    m_handle = newHandle;
+
+    for (uint32_t m = 0; m < dds.mipLevels; ++m) {
+        const auto& slice = dds.mips[m];
+        backend->UpdateTextureMip(m_handle, m, dds.storage.data() + slice.offset, slice.rowPitch);
+    }
+
+    const bool wasOverridden = m_isOverridden;
+    m_isOverridden = true;
+    m_overrideFilePath = dds.resolvedPath;
+    if (!wasOverridden) {
+        TextureOverrideManager::Get().OnOverrideCreated();
+    }
+    m_device->SyncBoundTextureHandles();
+    return true;
+}
+
+bool ProxyTexture9::RestoreOriginalTexture() {
+    if (!m_isOverridden || !m_device || !m_device->GetBackend()) {
+        return false;
+    }
+
+    auto* backend = m_device->GetBackend();
+    TextureDesc td{};
+    td.width = m_width;
+    td.height = m_height;
+    td.mipLevels = m_levels;
+    td.format = D3DFormatToRHI(m_format);
+    td.isRenderTarget = (m_usage & D3DUSAGE_RENDERTARGET) != 0;
+    td.isDynamic = (m_usage & D3DUSAGE_DYNAMIC) != 0;
+    td.debugName = m_debugName;
+
+    const TextureHandle newHandle = backend->CreateTexture(td);
+    if (newHandle == 0) {
+        return false;
+    }
+
+    if (m_handle != 0) {
+        backend->DestroyTexture(m_handle);
+    }
+    m_handle = newHandle;
+
+    if (m_hasOriginalData) {
+        for (UINT i = 0; i < static_cast<UINT>(m_surfaces.size()); ++i) {
+            const auto* surf = m_surfaces[i].get();
+            backend->UpdateTextureMip(m_handle, i, surf->GetStagingData().data(), surf->GetRowPitch());
+        }
+    }
+
+    m_isOverridden = false;
+    m_overrideFilePath.clear();
+    TextureOverrideManager::Get().OnOverrideDestroyed();
+    m_device->SyncBoundTextureHandles();
+    return true;
+}
+
+void ProxyTexture9::RefreshOverrideState() {
+    if (m_debugName.empty() || m_pool == D3DPOOL_SYSTEMMEM || m_pool == D3DPOOL_SCRATCH) {
+        return;
+    }
+    if ((m_usage & D3DUSAGE_RENDERTARGET) != 0 || (m_usage & D3DUSAGE_DYNAMIC) != 0) {
+        return;
+    }
+
+    const std::string targetPath = TextureOverrideManager::Get().ResolveOverridePath(m_debugName);
+    if (targetPath.empty()) {
+        if (m_isOverridden) {
+            RestoreOriginalTexture();
+        }
+    } else if (!m_isOverridden || m_overrideFilePath != targetPath) {
+        TryApplyOverride(true);
+    }
+}
+
+void ProxyTexture9::RequestRefreshAllOverrides() {
+    g_pendingOverrideRefresh.store(true, std::memory_order_release);
+}
+
+void ProxyTexture9::ProcessPendingRefresh() {
+    if (!g_pendingOverrideRefresh.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    std::vector<ProxyTexture9*> snapshot;
+    {
+        std::lock_guard<std::mutex> lock(g_liveTexMutex);
+        snapshot.reserve(g_liveGpuTextures.size());
+        for (ProxyTexture9* tex : g_liveGpuTextures) {
+            snapshot.push_back(tex);
+        }
+    }
+
+    uint32_t activeCount = 0;
+    for (ProxyTexture9* tex : snapshot) {
+        tex->RefreshOverrideState();
+        if (tex->IsOverridden()) {
+            ++activeCount;
+        }
+    }
+
+    SW_LOG_INFO("TextureOverride: live refresh applied (%u overridden / %zu active GPU textures)",
+                activeCount, snapshot.size());
+}
+
 void ProxyTexture9::UploadMip(UINT level) {
+    m_hasOriginalData = true;
+    if (m_isOverridden) {
+        return;
+    }
     if (m_handle == 0 || level >= m_surfaces.size() || !m_device || !m_device->GetBackend()) {
         return;
     }
@@ -324,17 +485,29 @@ void ProxyTexture9::UploadMip(UINT level) {
 
 void ProxyTexture9::CopyAllMipsFrom(const ProxyTexture9* src) {
     if (!src) return;
-    UINT count = static_cast<UINT>(std::min(m_surfaces.size(), src->m_surfaces.size()));
-    for (UINT i = 0; i < count; ++i) {
-        m_surfaces[i]->CopyFromSurface(src->m_surfaces[i].get());
-        UploadMip(i);
-    }
+    bool namePropagated = false;
     if (!src->m_debugName.empty() && m_debugName.empty()) {
         m_debugName = src->m_debugName;
         m_isUI = src->m_isUI;
-        if (m_handle != 0 && m_device && m_device->GetBackend()) {
-            m_device->GetBackend()->SetTextureDebugName(m_handle, m_debugName.c_str());
+        namePropagated = true;
+    }
+    if (!m_isOverridden && !m_debugName.empty() &&
+        m_pool != D3DPOOL_SYSTEMMEM && m_pool != D3DPOOL_SCRATCH) {
+        TryApplyOverride(false);
+    }
+
+    UINT count = static_cast<UINT>(std::min(m_surfaces.size(), src->m_surfaces.size()));
+    if (count > 0) {
+        m_hasOriginalData = true;
+    }
+    for (UINT i = 0; i < count; ++i) {
+        m_surfaces[i]->CopyFromSurface(src->m_surfaces[i].get());
+        if (!m_isOverridden) {
+            UploadMip(i);
         }
+    }
+    if (!m_isOverridden && namePropagated && m_handle != 0 && m_device && m_device->GetBackend()) {
+        m_device->GetBackend()->SetTextureDebugName(m_handle, m_debugName.c_str());
     }
 }
 

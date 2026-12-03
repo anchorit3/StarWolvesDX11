@@ -52,12 +52,14 @@ DXGI_FORMAT ToDXGIFormat(RHIFormat fmt) {
     case RHIFormat::BC1_UNorm: return DXGI_FORMAT_BC1_UNORM;
     case RHIFormat::BC2_UNorm: return DXGI_FORMAT_BC2_UNORM;
     case RHIFormat::BC3_UNorm: return DXGI_FORMAT_BC3_UNORM;
+    case RHIFormat::BC7_UNorm: return DXGI_FORMAT_BC7_UNORM;
     default:                   return DXGI_FORMAT_B8G8R8A8_UNORM;
     }
 }
 
 bool IsCompressedFormat(RHIFormat fmt) {
-    return fmt == RHIFormat::BC1_UNorm || fmt == RHIFormat::BC2_UNorm || fmt == RHIFormat::BC3_UNorm;
+    return fmt == RHIFormat::BC1_UNorm || fmt == RHIFormat::BC2_UNorm ||
+           fmt == RHIFormat::BC3_UNorm || fmt == RHIFormat::BC7_UNorm;
 }
 
 void ConvertMipToBGRA8(RHIFormat fmt, uint32_t w, uint32_t h, const uint8_t* src, uint32_t srcPitch, std::vector<uint8_t>& dst) {

@@ -1,6 +1,8 @@
 #include "DebugOverlay.h"
 #include "../config/Config.h"
 #include "../config/Logger.h"
+#include "../d3d9/ProxyTexture9.h"
+#include "../d3d9/TextureOverride.h"
 #include "../hooks/EngineHooks.h"
 
 #include <imgui.h>
@@ -497,6 +499,71 @@ void DebugOverlay::Render() {
             }
         } else {
             ImGui::TextDisabled("DXR 1.1 requires 64-bit DX12 Bridge backend (DX12_64)");
+        }
+
+        ImGui::SeparatorText("HD Texture Overrides");
+        {
+            auto& cfg = Config::Get();
+            if (!m_texPathInitialized) {
+                std::strncpy(m_texOverrideDirBuf, cfg.textureOverrideDir.c_str(), sizeof(m_texOverrideDirBuf) - 1);
+                m_texOverrideDirBuf[sizeof(m_texOverrideDirBuf) - 1] = '\0';
+                m_texPathInitialized = true;
+            }
+
+            const TextureOverrideStats texSt = TextureOverrideManager::Get().GetStats();
+            if (texSt.enabled && texSt.dirExists && texSt.indexedFiles > 0) {
+                ImGui::TextColored(ImVec4(0.45f, 1.0f, 0.55f, 1.0f),
+                                   "Active | Indexed: %u .dds | Overridden: %u | Hits: %u | Failed: %u",
+                                   texSt.indexedFiles, texSt.activeOverrides, texSt.totalHits, texSt.failedLoads);
+            } else if (!texSt.enabled) {
+                ImGui::TextDisabled("Disabled in [Textures]");
+            } else {
+                ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.35f, 1.0f),
+                                   "Inactive (folder missing or 0 .dds files)");
+            }
+            if (!texSt.resolvedDir.empty()) {
+                ImGui::TextDisabled("Path: %s", texSt.resolvedDir.c_str());
+            }
+
+            bool texChanged = false;
+            if (ImGui::Checkbox("Enable HD Texture Overrides", &cfg.enableTextureOverrides)) {
+                if (cfg.enableTextureOverrides) {
+                    cfg.textureOverrideDir = m_texOverrideDirBuf;
+                    TextureOverrideManager::Get().ReloadIndex();
+                }
+                ProxyTexture9::RequestRefreshAllOverrides();
+                texChanged = true;
+            }
+            if (ImGui::Checkbox("Override Interface / Icon Textures", &cfg.overrideInterfaceTextures)) {
+                ProxyTexture9::RequestRefreshAllOverrides();
+                texChanged = true;
+            }
+            if (ImGui::InputText("Override Folder", m_texOverrideDirBuf, sizeof(m_texOverrideDirBuf))) {
+                texChanged = true;
+            }
+            if (texChanged) {
+                m_texSavedNotice = false;
+            }
+            if (ImGui::Button("Rescan Folder")) {
+                cfg.textureOverrideDir = m_texOverrideDirBuf;
+                TextureOverrideManager::Get().ReloadIndex();
+                ProxyTexture9::RequestRefreshAllOverrides();
+                m_texSavedNotice = false;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Save Textures to sw_dx11.ini")) {
+                cfg.textureOverrideDir = m_texOverrideDirBuf;
+                cfg.SaveTextureSettings();
+                if (cfg.enableTextureOverrides) {
+                    TextureOverrideManager::Get().ReloadIndex();
+                }
+                ProxyTexture9::RequestRefreshAllOverrides();
+                m_texSavedNotice = true;
+            }
+            if (m_texSavedNotice) {
+                ImGui::SameLine();
+                ImGui::TextUnformatted("Saved!");
+            }
         }
 
         if (ImGui::CollapsingHeader("Texture Inspector")) {

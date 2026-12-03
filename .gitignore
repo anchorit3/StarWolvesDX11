@@ -9,3 +9,5 @@ build64/
 out/
 dist/
 game_path.txt
+textures_hd/
+*.dds

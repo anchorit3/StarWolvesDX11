@@ -249,6 +249,7 @@ HRESULT STDMETHODCALLTYPE ProxyDevice9::Present(const RECT*, const RECT*, HWND, 
         });
     }
     m_frameStarted = false;
+    ProxyTexture9::ProcessPendingRefresh();
     ApplyD3D9FPUState();
     EngineHooks::ProcessPendingDisplayReapply(m_hwnd);
     return D3D_OK;
@@ -621,6 +622,12 @@ HRESULT STDMETHODCALLTYPE ProxyDevice9::SetTexture(DWORD Stage, IDirect3DBaseTex
         m_ffp.boundTextures[Stage] = 0;
     }
     return D3D_OK;
+}
+
+void ProxyDevice9::SyncBoundTextureHandles() {
+    for (int i = 0; i < 2; ++i) {
+        m_ffp.boundTextures[i] = m_boundTexPtrs[i] ? m_boundTexPtrs[i]->GetHandle() : 0;
+    }
 }
 
 HRESULT STDMETHODCALLTYPE ProxyDevice9::GetTextureStageState(DWORD Stage, D3DTEXTURESTAGESTATETYPE Type, DWORD* pValue) {

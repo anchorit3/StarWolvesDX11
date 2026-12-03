@@ -37,6 +37,8 @@ private:
     bool m_hdrSavedNotice = false;
     bool m_lightingSavedNotice = false;
     bool m_rtSavedNotice = false;
+    bool m_texSavedNotice = false;
+    bool m_texPathInitialized = false;
     float m_diMouseX = 0.0f;
     float m_diMouseY = 0.0f;
     bool m_diMouseDown[3] = {false, false, false};
@@ -44,6 +46,7 @@ private:
     bool m_hasDirectInputMouse = false;
     bool m_wantCaptureMouse = false;
     char m_texFilter[128] = {};
+    char m_texOverrideDirBuf[260] = {};
 };
 
 } // namespace sw

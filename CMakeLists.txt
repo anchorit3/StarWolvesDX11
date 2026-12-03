@@ -76,6 +76,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/d3d9/ProxyBuffers9.cpp
         src/d3d9/ProxyTexture9.cpp
         src/d3d9/ProxyDevice9.cpp
+        src/d3d9/TextureOverride.cpp
         src/ui/DebugOverlay.cpp
         src/d3d9/d3d9.def
     )

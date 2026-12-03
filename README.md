@@ -23,6 +23,9 @@ Because 32-bit x86 GPU drivers intentionally disable hardware DirectX Raytracing
   - Offscreen `RGBA16F` scene buffer with configurable hardware **MSAA** (`1x`, `2x`, `4x`, `8x`) toggled live in **F11**.
   - 5-level `R11G11B10F` Karis-filtered Bloom chain + `AdditiveHDRBoost` gated to physical 3D effects (lasers/engines/explosions) so tactical rings and HUD lines stay crisp.
   - Selectable **ACES Filmic**, **Reinhard Luminance**, or **Neutral** tone mapping with INI persistence.
+- **Selective HD `.dds` Texture Overrides**:
+  - Replace any subset of game textures from a loose override folder (configured via `TextureOverrideDir`, default `textures_hd\`) without modifying `DATA\Data.dat`.
+  - Supports DX10 (`BC1`/`BC2`/`BC3`/`BC7`, including `_SRGB`, NPOT dimensions, full mipmap chains) and legacy `DXT1`/`DXT3`/`DXT5`/`BGRA8` `.dds` packs; any missing texture automatically falls back to the original game asset.
 - **Native 4K Borderless Fullscreen & Independent UI Scaling**:
   - `Per-Monitor DPI Aware v2` + DXGI Flip Model (`DXGI_SWAP_EFFECT_FLIP_DISCARD`, tearing support).
   - Decouples physical 3D rendering resolution (`3840x2160` on 4K displays, or custom `RenderWidth`/`RenderHeight`) from the virtual UI/mouse coordinate space (`UIScale=0.0` auto-calculates `physH / 1080.0`, i.e., `2.0x` -> `1920x1080` virtual at 4K).
@@ -96,12 +99,49 @@ RTAOStrength=0.65
 RTAORadius=15.0
 RTReflectionStrength=0.55
 RTDynLightStrength=1.00
+
+[Textures]
+EnableTextureOverrides=0
+TextureOverrideDir=textures_hd
+OverrideInterfaceTextures=1
 ```
 
 - `Backend`: `DX12_64` (64-bit DX12+DXR bridge), `DX12` (32-bit DX12), or `DX11`.
 - `RenderWidth` / `RenderHeight`: `0` uses the monitor's native resolution in Borderless mode.
 - `UIScale`: `0.0` = Auto (`physH / 1080.0` when height > 1080), or set a manual multiplier (`1.0`, `1.5`, `2.0`, `2.5`, `3.0`).
 - `OverlayScale`: `0.0` = Auto-scales the **F11** ImGui overlay to display height.
+- `EnableTextureOverrides`: `0` *(default, disabled)* or `1` *(enabled)* — toggled live in **F11** (`HD Texture Overrides`).
+- `TextureOverrideDir`: Relative (to the Star Wolves folder, default `textures_hd`) or absolute path to loose `.dds` overrides matching `Data\Texture\...` paths.
+
+## Optional HD Texture Packs (Selective DDS Overrides)
+
+HD texture overrides are **disabled by default** (`EnableTextureOverrides=0`), so vanilla installations without an upscaled texture pack run with zero overhead or conflicts.
+
+### How to Install Upscaled Textures
+1. Open your **Star Wolves** root directory (the same folder as `StarWolves.exe`, `d3d9.dll`, and `sw_dx11.ini`).
+2. Create a folder named `textures_hd`:
+   ```text
+   <Star Wolves>\
+     StarWolves.exe
+     d3d9.dll
+     sw_dx11.ini
+     textures_hd\
+       arba_Uss.dds
+       P_station.dds
+       Dark Blue\...
+       Interface\Carcass\128\arba_uss.dds
+       Interface\splash\init00.dds
+   ```
+3. Copy/paste your upscaled `.dds` files directly into `textures_hd\`, keeping the same subfolder layout as inside `DATA\Data.dat` (`Data\TEXTURE\...`).
+   - **Partial packs work out of the box**: you do not need every texture in the game — any texture not found inside `textures_hd\` automatically falls back to the original asset from `DATA\Data.dat`.
+4. Enable HD texture overrides:
+   - **In-game (recommended)**: Press **F11** (hold **Shift**), under **HD Texture Overrides** check **Enable HD Texture Overrides**, and click **Save Textures to sw_dx11.ini**. Switching ON/OFF applies **immediately on the next frame** for instant A/B comparison, and you can also toggle **Override Interface / Icon Textures** separately.
+   - **Manually via INI**: Open `sw_dx11.ini` and set `EnableTextureOverrides=1` under `[Textures]`.
+   - **Using an external folder**: If you prefer not to copy large texture packs into the game folder, set `TextureOverrideDir` in `sw_dx11.ini` (or **Override Folder** + **Save** in **F11**) to an absolute path such as `D:\StarWolves_HD`.
+
+### Supported Formats
+- **DX10 DDS**: `BC1`, `BC2`, `BC3` (`_UNORM` / `_SRGB`), `BC7`, `RGBA8`, `BGRA8` — including non-power-of-two upscales (e.g., `384x384`, `1536x1536`, `3072x3072`) with full mipmap chains.
+- **Legacy DDS**: `DXT1`, `DXT3`, `DXT5`, and uncompressed 32-bit `BGRA8`/`RGBA8`.
 
 ## Building, Deploying & Packaging from Source
 

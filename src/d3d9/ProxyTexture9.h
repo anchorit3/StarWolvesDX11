@@ -100,10 +100,18 @@ public:
     D3DPOOL GetPool() const { return m_pool; }
     const std::string& GetDebugName() const { return m_debugName; }
     bool IsUIName() const { return m_isUI; }
+    bool IsOverridden() const { return m_isOverridden; }
     void UploadMip(UINT level);
     void CopyAllMipsFrom(const ProxyTexture9* src);
 
+    static void RequestRefreshAllOverrides();
+    static void ProcessPendingRefresh();
+
 private:
+    bool TryApplyOverride(bool forceReload = false);
+    bool RestoreOriginalTexture();
+    void RefreshOverrideState();
+
     std::atomic<ULONG> m_refCount{1};
     ProxyDevice9* m_device = nullptr;
     UINT m_width = 1;
@@ -119,6 +127,9 @@ private:
     TextureHandle m_handle = 0;
     std::string m_debugName;
     bool m_isUI = false;
+    bool m_isOverridden = false;
+    bool m_hasOriginalData = false;
+    std::string m_overrideFilePath;
     std::vector<std::unique_ptr<ProxySurface9>> m_surfaces;
 };
 

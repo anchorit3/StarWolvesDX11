@@ -33,7 +33,8 @@ enum class RHIFormat : uint32_t {
     A8_Expand,
     BC1_UNorm, // DXT1
     BC2_UNorm, // DXT2/3
-    BC3_UNorm  // DXT4/5
+    BC3_UNorm, // DXT4/5
+    BC7_UNorm  // BC7 (BPTC)
 };
 
 enum class PrimitiveType : uint32_t {
