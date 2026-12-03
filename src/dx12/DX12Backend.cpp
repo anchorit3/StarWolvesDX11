@@ -1193,7 +1193,7 @@ BufferHandle DX12Backend::CreateBufferInternal(BufferHandle handle, const Buffer
             return 0;
         }
 
-        if (desc.isIndex) {
+        if (desc.isIndex || desc.sizeBytes <= 8u * 1024u * 1024u) {
             gb.cpuData.resize(desc.sizeBytes, 0);
             if (initialData) {
                 std::memcpy(gb.cpuData.data(), initialData, desc.sizeBytes);
@@ -1230,13 +1230,22 @@ void DX12Backend::UpdateBuffer(BufferHandle handle, uint32_t offset, uint32_t si
         std::memcpy(gb.cpuData.data() + offset, data, size);
         gb.dirty = true;
     } else if (gb.gpuRes) {
-        if (!m_queuedCmds.empty()) {
-            FlushQueuedDraws(false);
+        if (!m_queuedCmds.empty() && gb.cpuData.size() == gb.desc.sizeBytes) {
+            m_rt.OnBufferModifiedOrDestroyed(handle, m_fenceValue + 1);
+            m_deferredReleases.push_back({m_fenceValue + 1, std::move(gb.gpuRes), -1});
+            gb.desc.isDynamic = true;
+            std::memcpy(gb.cpuData.data() + offset, data, size);
+            gb.dirty = true;
+            gb.uploadedEpoch = UINT64_MAX;
+            Logger::LogOnce("DX12AutoPromoteDyn", LogLevel::Info,
+                            "DX12Backend: auto-promoted mid-frame updated static buffer %u (%u bytes, isIndex=%d) to dynamic",
+                            handle, gb.desc.sizeBytes, gb.desc.isIndex ? 1 : 0);
+            return;
         }
-        if (gb.desc.isIndex) {
-            if (gb.cpuData.size() < gb.desc.sizeBytes) {
-                gb.cpuData.resize(gb.desc.sizeBytes, 0);
-            }
+        if (!m_queuedCmds.empty()) {
+            FlushQueuedDraws(true);
+        }
+        if (gb.cpuData.size() == gb.desc.sizeBytes) {
             std::memcpy(gb.cpuData.data() + offset, data, size);
         }
         m_rt.OnBufferModifiedOrDestroyed(handle, m_fenceValue + 1);

@@ -463,14 +463,13 @@ float TraceShadowVis(float3 origin, float3 dir, float maxDist, float2 svPos, uin
     float3 t, b;
     BuildONB(dir, t, b);
     float visSum = 0.0f;
-    float frameOff = float(FrameIndex & 63u) * 3.17f;
 
     for (uint s = 0u; s < count; ++s)
     {
         float3 rayDir = dir;
         if (count > 1u && softness > 0.0001f)
         {
-            float n = IGN(svPos + float2(float(s) * 17.3f + frameOff, float(s) * 9.7f));
+            float n = IGN(svPos + float2(float(s) * 17.3f, float(s) * 9.7f));
             float ang = 6.2831853f * frac(n + float(s) / float(count));
             float rad = sqrt((float(s) + 0.5f) / float(count)) * softness;
             rayDir = normalize(dir + (cos(ang) * t + sin(ang) * b) * rad);
@@ -502,7 +501,7 @@ float ComputeRTAO(float3 origin, float3 geomN, float2 svPos, uint sampleCount, f
     float3 t, b;
     BuildONB(geomN, t, b);
     float aoSum = 0.0f;
-    float baseNoise = IGN(svPos + float2(float(FrameIndex & 63u) * 5.23f, 1.37f));
+    float baseNoise = IGN(svPos + float2(1.37f, 7.91f));
 
     for (uint s = 0u; s < count; ++s)
     {
@@ -575,7 +574,7 @@ float3 ComputeRTReflection(float3 origin, float3 reflDir, float3 geomN, float3 v
                 hitLight += att * ndotl * L.Diffuse.rgb;
             }
             float distFade = exp(-q.CommittedRayT() * 0.0005f);
-            envCol = meta.AlbedoAndMetal.rgb * hitLight * distFade;
+            envCol = meta.AlbedoAndMetal.rgb * hitLight * 1.35f * distFade;
         }
     }
     else
@@ -595,7 +594,7 @@ float3 ComputeRTReflection(float3 origin, float3 reflDir, float3 geomN, float3 v
         envCol = glint;
     }
 
-    float fresnel = 0.08f + 0.92f * pow(1.0f - saturate(dot(geomN, viewDir)), 4.0f);
+    float fresnel = 0.18f + 0.82f * pow(1.0f - saturate(dot(geomN, viewDir)), 3.0f);
     return envCol * fresnel * specMask * RTReflStrength;
 }
 
