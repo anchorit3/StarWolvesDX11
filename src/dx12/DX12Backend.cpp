@@ -197,11 +197,18 @@ void DX12Backend::WaitForGpu() {
 void DX12Backend::RetireDeferredResources() {
     if (!m_fence) return;
     const uint64_t completed = m_fence->GetCompletedValue();
+    std::vector<uint32_t> recycledSlots;
     while (!m_deferredReleases.empty() && m_deferredReleases.front().fenceValue <= completed) {
         if (m_deferredReleases.front().freeSrvSlot >= static_cast<int32_t>(kFirstTexSrvSlot)) {
-            m_freeSrvSlots.push_back(static_cast<uint32_t>(m_deferredReleases.front().freeSrvSlot));
+            recycledSlots.push_back(static_cast<uint32_t>(m_deferredReleases.front().freeSrvSlot));
         }
         m_deferredReleases.pop_front();
+    }
+    if (!recycledSlots.empty()) {
+        std::lock_guard<std::mutex> lock(m_texMutex);
+        for (uint32_t s : recycledSlots) {
+            m_freeSrvSlots.push_back(s);
+        }
     }
 }
 
@@ -218,6 +225,8 @@ void DX12Backend::EnsureCommandListOpen() {
 
 void DX12Backend::FlushUploadCommands() {
     if (!m_cmdListOpen || !m_cmdList || !m_cmdQueue) return;
+    Logger::LogOnce("DX12FlushUpload", LogLevel::Info,
+                    "DX12Backend: mid-frame upload ring flush triggered (32 MB exhausted)");
     m_cmdList->Close();
     m_cmdListOpen = false;
     ID3D12CommandList* lists[] = { m_cmdList.Get() };
@@ -227,8 +236,20 @@ void DX12Backend::FlushUploadCommands() {
     auto& fc = m_frames[m_frameIdx];
     fc.cmdAlloc->Reset();
     fc.uploadOffset = 0;
+    ++m_uploadEpoch;
     m_cmdList->Reset(fc.cmdAlloc.Get(), nullptr);
     m_cmdListOpen = true;
+}
+
+bool DX12Backend::EnsureUploadSpace(uint32_t neededBytes) {
+    if (neededBytes == 0) return true;
+    if (neededBytes > kUploadRingSize) return false;
+    EnsureCommandListOpen();
+    const uint32_t alignedOff = AlignUp(m_frames[m_frameIdx].uploadOffset, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+    if (alignedOff + neededBytes > kUploadRingSize) {
+        FlushUploadCommands();
+    }
+    return true;
 }
 
 DX12Backend::UploadAllocation DX12Backend::AllocateUpload(uint32_t sizeBytes, uint32_t alignment) {
@@ -905,6 +926,7 @@ void DX12Backend::UpdateBuffer(BufferHandle handle, uint32_t offset, uint32_t si
         std::memcpy(gb.cpuData.data() + offset, data, size);
         gb.dirty = true;
     } else if (gb.gpuRes) {
+        if (!EnsureUploadSpace(size + 64u)) return;
         TransitionResource(gb.gpuRes.Get(), gb.state, D3D12_RESOURCE_STATE_COPY_DEST);
         auto alloc = AllocateUpload(size, 16);
         if (alloc.cpu) {
@@ -1018,7 +1040,7 @@ void DX12Backend::UpdateTextureMip(TextureHandle handle, uint32_t mip, const voi
     m_device->GetCopyableFootprints(&rd, mip, 1, 0, &fp, &numRows, &rowSizeInBytes, &totalBytes);
     if (totalBytes == 0 || totalBytes > kUploadRingSize) return;
 
-    EnsureCommandListOpen();
+    if (!EnsureUploadSpace(static_cast<uint32_t>(totalBytes) + 512u)) return;
     TransitionResource(tex, curState, D3D12_RESOURCE_STATE_COPY_DEST);
 
     auto alloc = AllocateUpload(static_cast<uint32_t>(totalBytes), D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
@@ -1178,6 +1200,12 @@ bool DX12Backend::BindDrawState(const FFPState& state, PrimitiveType prim) {
         rc.right  = static_cast<LONG>(physVp.TopLeftX + physVp.Width);
         rc.bottom = static_cast<LONG>(physVp.TopLeftY + physVp.Height);
     }
+    const LONG maxW = static_cast<LONG>(m_width);
+    const LONG maxH = static_cast<LONG>(m_height);
+    rc.left   = std::clamp(rc.left,   0L, maxW);
+    rc.top    = std::clamp(rc.top,    0L, maxH);
+    rc.right  = std::clamp(rc.right,  rc.left, maxW);
+    rc.bottom = std::clamp(rc.bottom, rc.top,  maxH);
     m_cmdList->RSSetScissorRects(1, &rc);
 
     const uint32_t tSize = DX12Pipeline::GetTransformCBSize();
@@ -1239,25 +1267,44 @@ void DX12Backend::Draw(PrimitiveType prim, BufferHandle vb, uint32_t startVertex
     if (vbIt == m_buffers.end()) return;
     auto& gvb = vbIt->second;
 
+    const uint32_t vertCount = PrimCountToVertexCount(prim, primCount);
+    const uint32_t startByte = startVertex * state.vertexStride;
+    const uint32_t sliceBytes = vertCount * state.vertexStride;
+    const bool canSliceDyn = gvb.desc.isDynamic && (state.vertexStride > 0) && (sliceBytes > 0) &&
+                             (startByte + sliceBytes <= gvb.desc.sizeBytes) &&
+                             (startByte + sliceBytes <= gvb.cpuData.size());
+    const uint32_t dynVbUploadBytes = gvb.desc.isDynamic ? (canSliceDyn ? sliceBytes : gvb.desc.sizeBytes) : 0u;
+    const uint32_t fanIdxBytes = (prim == PrimitiveType::TriangleFan) ? (primCount * 3u * 4u) : 0u;
+    const uint32_t cbBytes = DX12Pipeline::GetTransformCBSize() + DX12Pipeline::GetLightingCBSize() + DX12Pipeline::GetPixelCBSize();
+
+    if (!EnsureUploadSpace(cbBytes + dynVbUploadBytes + fanIdxBytes + 1024u)) return;
     if (!BindDrawState(state, prim)) return;
 
-    D3D12_GPU_VIRTUAL_ADDRESS vbAddr = 0;
+    D3D12_VERTEX_BUFFER_VIEW vbv{};
+    uint32_t drawStartVertex = startVertex;
     if (gvb.desc.isDynamic) {
-        if (gvb.dirty || gvb.uploadedFrame != m_totalFrames) {
-            auto alloc = AllocateUpload(gvb.desc.sizeBytes, 16);
+        if (canSliceDyn) {
+            auto alloc = AllocateUpload(sliceBytes, 16);
             if (!alloc.cpu) return;
-            std::memcpy(alloc.cpu, gvb.cpuData.data(), gvb.desc.sizeBytes);
-            gvb.frameGpuVA = alloc.gpuVA;
-            gvb.uploadedFrame = m_totalFrames;
-            gvb.dirty = false;
+            std::memcpy(alloc.cpu, gvb.cpuData.data() + startByte, sliceBytes);
+            vbv = {alloc.gpuVA, sliceBytes, state.vertexStride};
+            drawStartVertex = 0;
+        } else {
+            if (gvb.dirty || gvb.uploadedEpoch != m_uploadEpoch) {
+                auto alloc = AllocateUpload(gvb.desc.sizeBytes, 16);
+                if (!alloc.cpu) return;
+                std::memcpy(alloc.cpu, gvb.cpuData.data(), gvb.desc.sizeBytes);
+                gvb.frameGpuVA = alloc.gpuVA;
+                gvb.uploadedEpoch = m_uploadEpoch;
+                gvb.dirty = false;
+            }
+            vbv = {gvb.frameGpuVA, gvb.desc.sizeBytes, state.vertexStride};
         }
-        vbAddr = gvb.frameGpuVA;
     } else if (gvb.gpuRes) {
         TransitionResource(gvb.gpuRes.Get(), gvb.state, D3D12_RESOURCE_STATE_GENERIC_READ);
-        vbAddr = gvb.gpuRes->GetGPUVirtualAddress();
+        vbv = {gvb.gpuRes->GetGPUVirtualAddress(), gvb.desc.sizeBytes, state.vertexStride};
     }
 
-    D3D12_VERTEX_BUFFER_VIEW vbv{vbAddr, gvb.desc.sizeBytes, state.vertexStride};
     m_cmdList->IASetVertexBuffers(0, 1, &vbv);
 
     if (prim == PrimitiveType::TriangleFan) {
@@ -1266,9 +1313,9 @@ void DX12Backend::Draw(PrimitiveType prim, BufferHandle vb, uint32_t startVertex
         if (!idxAlloc.cpu) return;
         auto* indices = reinterpret_cast<uint32_t*>(idxAlloc.cpu);
         for (uint32_t i = 0; i < primCount; ++i) {
-            indices[i * 3 + 0] = startVertex;
-            indices[i * 3 + 1] = startVertex + i + 1;
-            indices[i * 3 + 2] = startVertex + i + 2;
+            indices[i * 3 + 0] = drawStartVertex;
+            indices[i * 3 + 1] = drawStartVertex + i + 1;
+            indices[i * 3 + 2] = drawStartVertex + i + 2;
         }
         D3D12_INDEX_BUFFER_VIEW ibv{idxAlloc.gpuVA, idxCount * 4, DXGI_FORMAT_R32_UINT};
         m_cmdList->IASetIndexBuffer(&ibv);
@@ -1276,7 +1323,7 @@ void DX12Backend::Draw(PrimitiveType prim, BufferHandle vb, uint32_t startVertex
         m_cmdList->DrawIndexedInstanced(idxCount, 1, 0, 0, 0);
     } else {
         m_cmdList->IASetPrimitiveTopology(ToD3D12Topology(prim));
-        m_cmdList->DrawInstanced(PrimCountToVertexCount(prim, primCount), 1, startVertex, 0);
+        m_cmdList->DrawInstanced(vertCount, 1, drawStartVertex, 0);
     }
     RecordDrawStats(prim, primCount, state.renderPass);
 }
@@ -1292,16 +1339,21 @@ void DX12Backend::DrawIndexed(PrimitiveType prim, BufferHandle vb, BufferHandle 
     auto& gvb = vbIt->second;
     auto& gib = ibIt->second;
 
+    const uint32_t cbBytes = DX12Pipeline::GetTransformCBSize() + DX12Pipeline::GetLightingCBSize() + DX12Pipeline::GetPixelCBSize();
+    const uint32_t neededBytes = cbBytes +
+                                 (gvb.desc.isDynamic ? gvb.desc.sizeBytes : 0u) +
+                                 (gib.desc.isDynamic ? gib.desc.sizeBytes : 0u) + 1024u;
+    if (!EnsureUploadSpace(neededBytes)) return;
     if (!BindDrawState(state, prim)) return;
 
     auto getBufVA = [&](GPUBuffer& buf) -> D3D12_GPU_VIRTUAL_ADDRESS {
         if (buf.desc.isDynamic) {
-            if (buf.dirty || buf.uploadedFrame != m_totalFrames) {
+            if (buf.dirty || buf.uploadedEpoch != m_uploadEpoch) {
                 auto alloc = AllocateUpload(buf.desc.sizeBytes, 16);
                 if (!alloc.cpu) return 0;
                 std::memcpy(alloc.cpu, buf.cpuData.data(), buf.desc.sizeBytes);
                 buf.frameGpuVA = alloc.gpuVA;
-                buf.uploadedFrame = m_totalFrames;
+                buf.uploadedEpoch = m_uploadEpoch;
                 buf.dirty = false;
             }
             return buf.frameGpuVA;
@@ -1336,9 +1388,12 @@ void DX12Backend::DrawUser(PrimitiveType prim, const void* vdata, uint32_t vcoun
     if (state.renderPass == RenderPass::Scene3D && !m_overrides.show3D) return;
     if (state.renderPass == RenderPass::UI      && !m_overrides.showUI) return;
 
-    if (!BindDrawState(state, prim)) return;
-
     const uint32_t vbBytes = vcount * stride;
+    const uint32_t idxBytes = (idata && icount > 0) ? (icount * (index32 ? 4u : 2u)) : 0u;
+    const uint32_t fanBytes = (!idata && prim == PrimitiveType::TriangleFan && vcount >= 3) ? ((vcount - 2) * 3u * 2u) : 0u;
+    const uint32_t cbBytes = DX12Pipeline::GetTransformCBSize() + DX12Pipeline::GetLightingCBSize() + DX12Pipeline::GetPixelCBSize();
+    if (!EnsureUploadSpace(cbBytes + vbBytes + idxBytes + fanBytes + 1024u)) return;
+    if (!BindDrawState(state, prim)) return;
     auto vbAlloc = AllocateUpload(vbBytes, 16);
     if (!vbAlloc.cpu) return;
     std::memcpy(vbAlloc.cpu, vdata, vbBytes);
@@ -1440,6 +1495,7 @@ void DX12Backend::EndFrameAndPresent(const std::function<void()>& overlayCallbac
 
     m_frameIdx = (m_frameIdx + 1) % kFrameCount;
     m_totalFrames++;
+    ++m_uploadEpoch;
 
     if (m_overrides.msaaSamples != m_requestedMsaaSamples) {
         WaitForGpu();

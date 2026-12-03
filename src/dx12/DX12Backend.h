@@ -97,7 +97,7 @@ private:
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
         std::vector<uint8_t>  cpuData;
         bool                  dirty = true;
-        uint64_t              uploadedFrame = UINT64_MAX;
+        uint64_t              uploadedEpoch = UINT64_MAX;
         D3D12_GPU_VIRTUAL_ADDRESS frameGpuVA = 0;
     };
 
@@ -119,6 +119,7 @@ private:
     void RetireDeferredResources();
     void EnsureCommandListOpen();
     void FlushUploadCommands();
+    bool EnsureUploadSpace(uint32_t neededBytes);
     UploadAllocation AllocateUpload(uint32_t sizeBytes, uint32_t alignment);
 
     void TransitionResource(ID3D12Resource* res, D3D12_RESOURCE_STATES& curState, D3D12_RESOURCE_STATES newState);
@@ -173,6 +174,7 @@ private:
     std::array<D3D12_RESOURCE_STATES, kFrameCount>       m_backBufferStates{};
     uint32_t m_frameIdx = 0;
     uint64_t m_totalFrames = 0;
+    uint64_t m_uploadEpoch = 0;
 
     Microsoft::WRL::ComPtr<ID3D12Fence> m_fence;
     HANDLE   m_fenceEvent = nullptr;
