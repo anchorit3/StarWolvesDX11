@@ -43,6 +43,7 @@ public:
     UINT GetWidth() const { return m_width; }
     UINT GetHeight() const { return m_height; }
     D3DFORMAT GetFormat() const { return m_format; }
+    void SetSize(UINT w, UINT h) { m_width = w; m_height = h; }
     void CopyFromSurface(const ProxySurface9* src);
 
 private:

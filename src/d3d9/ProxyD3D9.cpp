@@ -3,6 +3,7 @@
 #include "../dx11/DX11Backend.h"
 #include "../config/Config.h"
 #include "../config/Logger.h"
+#include "../hooks/EngineHooks.h"
 
 #include <algorithm>
 #include <cstring>
@@ -266,9 +267,8 @@ HRESULT STDMETHODCALLTYPE ProxyD3D9::CreateDevice(
 
     pPP->BackBufferWidth  = virtW;
     pPP->BackBufferHeight = virtH;
-    if (useBorderless) {
-        pPP->Windowed = FALSE;
-    }
+    pPP->Windowed = useBorderless ? FALSE : TRUE;
+    EngineHooks::SetActiveDisplayState(physW, physH, useBorderless);
 
     SW_LOG_INFO("IDirect3D9::CreateDevice hwnd=%p render=%ux%u virtual=%ux%u borderless=%d fmt=%u flags=0x%08X",
                 hwnd, physW, physH, virtW, virtH, useBorderless ? 1 : 0,

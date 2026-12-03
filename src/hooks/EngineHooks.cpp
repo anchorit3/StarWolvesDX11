@@ -6,6 +6,7 @@
 #include <MinHook.h>
 #include <Windows.h>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 
 namespace sw {
@@ -23,6 +24,9 @@ constexpr uintptr_t kAddrSetDeviceCoopLevel = 0x00423260;
 constexpr uintptr_t kAddrInputPoll          = 0x00423EF0;
 constexpr uintptr_t kAddrChangeResolution   = 0x00406AD0;
 constexpr uintptr_t kAddrResFilterPatch     = 0x00508417;
+constexpr uintptr_t kAddrOptionsWindowInit  = 0x00507960;
+constexpr uintptr_t kAddrGuiFindControl     = 0x004669A0;
+constexpr uintptr_t kAddrGlobalRootPtr      = 0x006DA200;
 
 using FnLoadTexture        = void*    (__thiscall*)(void* thisPtr, const char* path);
 using FnLoadTextureEx      = void*    (__thiscall*)(void* thisPtr, const char* path, void* params);
@@ -31,6 +35,8 @@ using FnLayer17Ctor        = void*    (__thiscall*)(void* thisPtr, void* sceneMg
 using FnSetDeviceCoopLevel = int      (__thiscall*)(void* thisPtr, int deviceId, uint32_t flags);
 using FnInputPoll          = uint32_t (__thiscall*)(void* thisPtr, int deviceId, float dt);
 using FnChangeResolution   = uint32_t (__thiscall*)(void* thisPtr, uint32_t fullscreen, uint32_t width, uint32_t height, uint32_t bpp);
+using FnOptionsWindowInit  = uint32_t (__thiscall*)(void* thisPtr);
+using FnGuiFindControl     = void*    (__thiscall*)(void* parent, const char* name, int recursive);
 
 FnLoadTexture        g_origLoadTexture = nullptr;
 FnLoadTextureEx      g_origLoadTextureEx = nullptr;
@@ -39,6 +45,7 @@ FnLayer17Ctor        g_origLayer17Ctor = nullptr;
 FnSetDeviceCoopLevel g_origSetDeviceCoopLevel = nullptr;
 FnInputPoll          g_origInputPoll = nullptr;
 FnChangeResolution   g_origChangeResolution = nullptr;
+FnOptionsWindowInit  g_origOptionsWindowInit = nullptr;
 
 bool g_installed = false;
 uint8_t g_origResFilterBytes[5] = {};
@@ -48,6 +55,10 @@ thread_local bool g_in3DLayer = false;
 std::atomic<uint64_t> g_layerRenderCount{0};
 std::atomic<uint32_t> g_layer17FixCount{0};
 std::atomic<uint32_t> g_layer17LastRawVal{0};
+std::atomic<uint32_t> g_activePhysW{0};
+std::atomic<uint32_t> g_activePhysH{0};
+std::atomic<uint32_t> g_activeBorderless{1};
+std::atomic<bool>     g_pendingDisplayReapply{false};
 
 struct ScopedTexPath {
     std::string prev;
@@ -143,6 +154,63 @@ uint32_t __fastcall Hook_ChangeResolution(void* ecx, void*, uint32_t fullscreen,
     return g_origChangeResolution(ecx, fullscreen, width, height, bpp);
 }
 
+uint32_t __fastcall Hook_OptionsWindowInit(void* ecx, void*) {
+    uint32_t ret = g_origOptionsWindowInit(ecx);
+    if (ret != 0 && ecx != nullptr) {
+        const uint32_t physW = g_activePhysW.load(std::memory_order_acquire);
+        const uint32_t physH = g_activePhysH.load(std::memory_order_acquire);
+        const bool borderless = (g_activeBorderless.load(std::memory_order_acquire) != 0);
+        if (physW > 0 && physH > 0) {
+            auto* base = reinterpret_cast<uint8_t*>(ecx);
+            void* rootWnd = *reinterpret_cast<void**>(base + 0x1C);
+            const auto* vecBegin = *reinterpret_cast<const uint8_t* const*>(base + 0x30);
+            const auto* vecEnd   = *reinterpret_cast<const uint8_t* const*>(base + 0x34);
+            const size_t count = (vecBegin && vecEnd > vecBegin)
+                ? static_cast<size_t>(vecEnd - vecBegin) / 16u
+                : 0u;
+
+            int matchIdx = -1;
+            for (size_t i = 0; i < count; ++i) {
+                const uint32_t w = *reinterpret_cast<const uint32_t*>(vecBegin + i * 16);
+                const uint32_t h = *reinterpret_cast<const uint32_t*>(vecBegin + i * 16 + 4);
+                if (w == physW && h == physH) {
+                    matchIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+
+            auto fnFindControl = reinterpret_cast<FnGuiFindControl>(kAddrGuiFindControl);
+            if (rootWnd && count > 0 && matchIdx >= 0) {
+                for (size_t i = 0; i < count; ++i) {
+                    char nameBuf[64] = {};
+                    std::snprintf(nameBuf, sizeof(nameBuf), "ResListRadioButton%zu", i);
+                    void* btn = fnFindControl(rootWnd, nameBuf, 1);
+                    if (btn) {
+                        *reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(btn) + 0x204) =
+                            (static_cast<int>(i) == matchIdx) ? 1u : 0u;
+                    }
+                }
+            }
+
+            *reinterpret_cast<uint32_t*>(base + 0x3C) = physW;
+            *reinterpret_cast<uint32_t*>(base + 0x40) = physH;
+            *reinterpret_cast<uint32_t*>(base + 0x88) = borderless ? 1u : 0u;
+
+            if (rootWnd) {
+                void* cb = fnFindControl(rootWnd, "cbFullScreen", 1);
+                if (cb) {
+                    *reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(cb) + 0x204) =
+                        borderless ? 1u : 0u;
+                }
+            }
+
+            SW_LOG_INFO("OptionsWindow::Init synced active mode %ux%u borderless=%d (radio idx=%d/%zu)",
+                        physW, physH, borderless ? 1 : 0, matchIdx, count);
+        }
+    }
+    return ret;
+}
+
 void PatchResolutionFilter() {
     auto* ptr = reinterpret_cast<uint8_t*>(kAddrResFilterPatch);
     static constexpr uint8_t kExpected[5] = { 0x85, 0xED, 0x7C, 0x09, 0x3B };
@@ -228,6 +296,7 @@ bool EngineHooks::Install() {
     ok &= createAndEnable(kAddrSetDeviceCoopLevel, reinterpret_cast<void*>(&Hook_SetDeviceCoopLevel), reinterpret_cast<void**>(&g_origSetDeviceCoopLevel), "SetDeviceCoopLevel");
     ok &= createAndEnable(kAddrInputPoll,          reinterpret_cast<void*>(&Hook_InputPoll),          reinterpret_cast<void**>(&g_origInputPoll),          "InputPoll");
     ok &= createAndEnable(kAddrChangeResolution,   reinterpret_cast<void*>(&Hook_ChangeResolution),   reinterpret_cast<void**>(&g_origChangeResolution),   "ChangeResolution");
+    ok &= createAndEnable(kAddrOptionsWindowInit,  reinterpret_cast<void*>(&Hook_OptionsWindowInit),  reinterpret_cast<void**>(&g_origOptionsWindowInit),  "OptionsWindowInit");
 
     PatchResolutionFilter();
 
@@ -277,6 +346,54 @@ uint32_t EngineHooks::GetLayer17FixCount() {
 
 uint32_t EngineHooks::GetLayer17LastRawValue() {
     return g_layer17LastRawVal.load(std::memory_order_relaxed);
+}
+
+void EngineHooks::SetActiveDisplayState(uint32_t physW, uint32_t physH, bool borderless) {
+    g_activePhysW.store(physW, std::memory_order_release);
+    g_activePhysH.store(physH, std::memory_order_release);
+    g_activeBorderless.store(borderless ? 1u : 0u, std::memory_order_release);
+}
+
+void EngineHooks::RequestDisplayReapply() {
+    g_pendingDisplayReapply.store(true, std::memory_order_release);
+}
+
+void EngineHooks::ProcessPendingDisplayReapply(void* hwndPtr) {
+    if (!g_pendingDisplayReapply.exchange(false, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    static bool s_inReapply = false;
+    if (s_inReapply) {
+        return;
+    }
+    struct ReapplyGuard {
+        bool& flag;
+        explicit ReapplyGuard(bool& f) : flag(f) { flag = true; }
+        ~ReapplyGuard() { flag = false; }
+    } guard(s_inReapply);
+
+    if (!g_installed || !g_origChangeResolution) {
+        return;
+    }
+
+    const uintptr_t root = *reinterpret_cast<const uintptr_t*>(kAddrGlobalRootPtr);
+    if (!root) {
+        return;
+    }
+    void* engine3D = *reinterpret_cast<void* const*>(root + 0x78);
+    if (!engine3D) {
+        return;
+    }
+
+    uint32_t physW = 0, physH = 0;
+    uint32_t virtW = 0, virtH = 0;
+    bool useBorderless = false;
+    Config::ComputeResolutions(hwndPtr, 0, 0, false, physW, physH, virtW, virtH, useBorderless);
+
+    SW_LOG_INFO("Live display reapply: render=%ux%u virtual=%ux%u borderless=%d",
+                physW, physH, virtW, virtH, useBorderless ? 1 : 0);
+    g_origChangeResolution(engine3D, useBorderless ? 1u : 0u, physW, physH, 32u);
 }
 
 } // namespace sw

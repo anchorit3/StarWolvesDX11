@@ -220,9 +220,29 @@ void DX11Backend::ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bo
 
     RECT rc{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
     LONG style = GetWindowLongA(hwnd, GWL_STYLE);
+    style &= ~WS_POPUP;
+    style |= WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+    SetWindowLongA(hwnd, GWL_STYLE, style);
+
     AdjustWindowRect(&rc, style, FALSE);
-    SetWindowPos(hwnd, nullptr, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    const int winW = rc.right - rc.left;
+    const int winH = rc.bottom - rc.top;
+
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof(mi)};
+    int posX = 0;
+    int posY = 0;
+    if (GetMonitorInfoA(mon, &mi)) {
+        const int workW = mi.rcWork.right - mi.rcWork.left;
+        const int workH = mi.rcWork.bottom - mi.rcWork.top;
+        posX = mi.rcWork.left + std::max(0, (workW - winW) / 2);
+        posY = mi.rcWork.top + std::max(0, (workH - winH) / 2);
+    }
+
+    SetWindowPos(hwnd, HWND_NOTOPMOST, posX, posY, winW, winH,
+                 SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+    SW_LOG_INFO("Applied Windowed mode at (%d,%d) window=%dx%d (render=%ux%u)",
+                posX, posY, winW, winH, width, height);
 }
 
 bool DX11Backend::Init(HWND hwnd, uint32_t width, uint32_t height, uint32_t virtualWidth, uint32_t virtualHeight, bool windowed) {
@@ -321,10 +341,6 @@ bool DX11Backend::Init(HWND hwnd, uint32_t width, uint32_t height, uint32_t virt
     // Disable DXGI Alt+Enter exclusive fullscreen takeover when using Borderless
     m_factory->MakeWindowAssociation(m_hwnd, DXGI_MWA_NO_ALT_ENTER);
 
-    if (!CreateSwapChainResources(m_width, m_height)) {
-        return false;
-    }
-
     const std::string resolvedShader = cfg.ResolvePath(cfg.shaderPath);
     if (!m_pipeline.Init(m_device.Get(), m_context.Get(), resolvedShader)) {
         return false;
@@ -333,9 +349,10 @@ bool DX11Backend::Init(HWND hwnd, uint32_t width, uint32_t height, uint32_t virt
     const std::string resolvedPostShader = cfg.ResolvePath(cfg.postShaderPath);
     if (!m_postProcess.Init(m_device.Get(), m_context.Get(), resolvedPostShader)) {
         SW_LOG_ERROR("DX11PostProcess init failed; continuing without HDR/Bloom");
-    } else if (m_hdrRtv) {
-        ID3D11RenderTargetView* sceneRtv = GetSceneRTV();
-        m_context->OMSetRenderTargets(1, &sceneRtv, m_dsv.Get());
+    }
+
+    if (!CreateSwapChainResources(m_width, m_height)) {
+        return false;
     }
 
     m_lastFrameTime = std::chrono::steady_clock::now();

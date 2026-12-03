@@ -184,8 +184,21 @@ void DebugOverlay::Render() {
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
 
-    const bool shiftHeld = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    const FrameStats stats = m_backend->GetStats();
     ImGuiIO& io = ImGui::GetIO();
+    if (stats.width > 0 && stats.height > 0) {
+        io.DisplaySize = ImVec2(static_cast<float>(stats.width), static_cast<float>(stats.height));
+        if (Config::Get().overlayScale <= 0.05f) {
+            const float targetScale = std::clamp(static_cast<float>(stats.height) / 1080.0f, 1.0f, 3.0f);
+            if (std::fabs(targetScale - m_uiScale) > 0.05f && m_uiScale > 0.05f) {
+                ImGui::GetStyle().ScaleAllSizes(targetScale / m_uiScale);
+                m_uiScale = targetScale;
+                io.FontGlobalScale = m_uiScale;
+            }
+        }
+    }
+
+    const bool shiftHeld = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
     if (shiftHeld && m_hasDirectInputMouse) {
         io.AddMousePosEvent(m_diMouseX, m_diMouseY);
         io.AddMouseButtonEvent(0, m_diMouseDown[0]);
@@ -208,7 +221,6 @@ void DebugOverlay::Render() {
     ImGui::NewFrame();
     m_wantCaptureMouse = shiftHeld && io.WantCaptureMouse;
 
-    const FrameStats stats = m_backend->GetStats();
     DebugOverrides& ov = m_backend->GetOverrides();
 
     ImGui::SetNextWindowSize(ImVec2(450.f * m_uiScale, 560.f * m_uiScale), ImGuiCond_FirstUseEver);
@@ -249,6 +261,7 @@ void DebugOverlay::Render() {
         static const float kScaleValues[] = { 0.0f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f };
         if (ImGui::Combo("UI Scale", &m_scalePresetIdx, kScaleLabels, IM_ARRAYSIZE(kScaleLabels))) {
             Config::Get().uiScale = kScaleValues[m_scalePresetIdx];
+            EngineHooks::RequestDisplayReapply();
             m_savedNotice = false;
         }
         if (ImGui::Button("Save to sw_dx11.ini")) {
@@ -265,11 +278,12 @@ void DebugOverlay::Render() {
             cfg.uiScale = 0.0f;
             m_scalePresetIdx = 0;
             cfg.SaveDisplaySettings();
+            EngineHooks::RequestDisplayReapply();
             m_savedNotice = true;
         }
         if (m_savedNotice) {
             ImGui::SameLine();
-            ImGui::TextUnformatted("Saved! Restart game to apply.");
+            ImGui::TextUnformatted("Saved!");
         }
 
         ImGui::SeparatorText("Pass Breakdown");

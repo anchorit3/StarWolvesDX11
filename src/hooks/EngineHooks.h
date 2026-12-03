@@ -16,6 +16,10 @@ public:
     static uint64_t GetLayerRenderCount();
     static uint32_t GetLayer17FixCount();
     static uint32_t GetLayer17LastRawValue();
+
+    static void SetActiveDisplayState(uint32_t physW, uint32_t physH, bool borderless);
+    static void RequestDisplayReapply();
+    static void ProcessPendingDisplayReapply(void* hwndPtr);
 };
 
 } // namespace sw

@@ -221,10 +221,12 @@ HRESULT STDMETHODCALLTYPE ProxyDevice9::Reset(D3DPRESENT_PARAMETERS* pPP) {
 
     pPP->BackBufferWidth  = virtW;
     pPP->BackBufferHeight = virtH;
-    if (useBorderless) {
-        pPP->Windowed = FALSE;
-    }
+    pPP->Windowed = useBorderless ? FALSE : TRUE;
     m_pp = *pPP;
+    EngineHooks::SetActiveDisplayState(physW, physH, useBorderless);
+    if (m_backBuffer) {
+        m_backBuffer->SetSize(virtW, virtH);
+    }
 
     SW_LOG_INFO("IDirect3DDevice9::Reset render=%ux%u virtual=%ux%u borderless=%d",
                 physW, physH, virtW, virtH, useBorderless ? 1 : 0);
@@ -248,6 +250,7 @@ HRESULT STDMETHODCALLTYPE ProxyDevice9::Present(const RECT*, const RECT*, HWND, 
     }
     m_frameStarted = false;
     ApplyD3D9FPUState();
+    EngineHooks::ProcessPendingDisplayReapply(m_hwnd);
     return D3D_OK;
 }
 
