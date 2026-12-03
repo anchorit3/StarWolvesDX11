@@ -1,0 +1,328 @@
+#include "DebugOverlay.h"
+#include "../config/Config.h"
+#include "../config/Logger.h"
+#include "../hooks/EngineHooks.h"
+
+#include <imgui.h>
+#include <imgui_impl_win32.h>
+#include <imgui_impl_dx11.h>
+#include <d3d11.h>
+#include <algorithm>
+#include <cctype>
+#include <cfloat>
+#include <cmath>
+#include <cstring>
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+namespace sw {
+
+namespace {
+DebugOverlay* g_overlayInstance = nullptr;
+
+bool StrContainsCI(const std::string& hay, const char* needle) {
+    if (!needle || !needle[0]) return true;
+    std::string h = hay, n = needle;
+    for (char& c : h) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (char& c : n) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return h.find(n) != std::string::npos;
+}
+} // namespace
+
+bool DebugOverlay::HandleDirectInputMouse(float virtX, float virtY,
+                                          bool lmbDown, bool rmbDown, bool mmbDown,
+                                          float wheelNotches) {
+    DebugOverlay* self = g_overlayInstance;
+    if (!self || !self->m_initialized || !self->m_visible || !self->m_backend) {
+        if (self) {
+            self->m_diMouseDown[0] = self->m_diMouseDown[1] = self->m_diMouseDown[2] = false;
+            self->m_diWheelAccum = 0.0f;
+            self->m_wantCaptureMouse = false;
+        }
+        return false;
+    }
+
+    const bool shiftHeld = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    if (!shiftHeld) {
+        self->m_diMouseDown[0] = self->m_diMouseDown[1] = self->m_diMouseDown[2] = false;
+        self->m_diWheelAccum = 0.0f;
+        self->m_wantCaptureMouse = false;
+        return false;
+    }
+
+    const FrameStats stats = self->m_backend->GetStats();
+    const float sx = static_cast<float>(stats.width)  / static_cast<float>(std::max(1u, stats.virtualWidth));
+    const float sy = static_cast<float>(stats.height) / static_cast<float>(std::max(1u, stats.virtualHeight));
+
+    self->m_diMouseX = virtX * sx;
+    self->m_diMouseY = virtY * sy;
+    self->m_diMouseDown[0] = lmbDown;
+    self->m_diMouseDown[1] = rmbDown;
+    self->m_diMouseDown[2] = mmbDown;
+    self->m_diWheelAccum += wheelNotches;
+    self->m_hasDirectInputMouse = true;
+
+    return self->m_wantCaptureMouse;
+}
+
+LRESULT CALLBACK DebugOverlay::WndProcHook(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    DebugOverlay* self = g_overlayInstance;
+    if (!self) {
+        return DefWindowProcA(hwnd, msg, wParam, lParam);
+    }
+
+    if (msg == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT) {
+        SetCursor(nullptr);
+        return TRUE;
+    }
+
+    if (msg == WM_KEYDOWN && wParam == VK_F11 && ((lParam & 0x40000000) == 0)) {
+        self->m_visible = !self->m_visible;
+        if (!self->m_visible) {
+            self->m_wantCaptureMouse = false;
+            self->m_diWheelAccum = 0.0f;
+            self->m_diMouseDown[0] = self->m_diMouseDown[1] = self->m_diMouseDown[2] = false;
+            if (ImGui::GetCurrentContext()) {
+                ImGui::GetIO().MouseDrawCursor = false;
+            }
+        }
+        return 0;
+    }
+
+    const bool isMouseMsg = (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST);
+    if (self->m_visible && ImGui::GetCurrentContext() && !isMouseMsg) {
+        if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam)) {
+            return TRUE;
+        }
+        const ImGuiIO& io = ImGui::GetIO();
+        const bool isKeyMsg = (msg >= WM_KEYFIRST && msg <= WM_KEYLAST);
+        if (isKeyMsg && io.WantCaptureKeyboard) {
+            return TRUE;
+        }
+    }
+
+    return CallWindowProcA(self->m_origWndProc, hwnd, msg, wParam, lParam);
+}
+
+bool DebugOverlay::Init(HWND hwnd, IRenderBackend* backend) {
+    if (!hwnd || !backend) return false;
+    m_hwnd = hwnd;
+    m_backend = backend;
+
+    auto* dev = static_cast<ID3D11Device*>(m_backend->GetNativeDevice());
+    auto* ctx = static_cast<ID3D11DeviceContext*>(m_backend->GetNativeContext());
+    if (!dev || !ctx) return false;
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr; // keep game dir clean
+    ImGui::StyleColorsDark();
+
+    const FrameStats stats = m_backend->GetStats();
+    const auto& cfg = Config::Get();
+    m_uiScale = (cfg.overlayScale > 0.05f)
+        ? std::clamp(cfg.overlayScale, 1.0f, 3.0f)
+        : std::clamp(static_cast<float>(stats.height) / 1080.0f, 1.0f, 3.0f);
+    io.FontGlobalScale = m_uiScale;
+    ImGui::GetStyle().ScaleAllSizes(m_uiScale);
+
+    if (cfg.uiScale <= 0.05f) {
+        m_scalePresetIdx = 0;
+    } else if (std::fabs(cfg.uiScale - 1.0f) < 0.1f) {
+        m_scalePresetIdx = 1;
+    } else if (std::fabs(cfg.uiScale - 1.5f) < 0.1f) {
+        m_scalePresetIdx = 2;
+    } else if (std::fabs(cfg.uiScale - 2.0f) < 0.1f) {
+        m_scalePresetIdx = 3;
+    } else if (std::fabs(cfg.uiScale - 2.5f) < 0.1f) {
+        m_scalePresetIdx = 4;
+    } else {
+        m_scalePresetIdx = 5;
+    }
+    m_savedNotice = false;
+
+    if (!ImGui_ImplWin32_Init(m_hwnd)) {
+        SW_LOG_ERROR("ImGui_ImplWin32_Init failed");
+        ImGui::DestroyContext();
+        return false;
+    }
+    if (!ImGui_ImplDX11_Init(dev, ctx)) {
+        SW_LOG_ERROR("ImGui_ImplDX11_Init failed");
+        ImGui_ImplWin32_Shutdown();
+        ImGui::DestroyContext();
+        return false;
+    }
+
+    g_overlayInstance = this;
+    m_origWndProc = reinterpret_cast<WNDPROC>(
+        SetWindowLongPtrA(m_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&WndProcHook)));
+
+    m_initialized = true;
+    SW_LOG_INFO("DebugOverlay (Dear ImGui) initialized. Press F11 in-game to toggle.");
+    return true;
+}
+
+void DebugOverlay::Shutdown() {
+    if (!m_initialized) return;
+    if (m_hwnd && m_origWndProc) {
+        SetWindowLongPtrA(m_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(m_origWndProc));
+        m_origWndProc = nullptr;
+    }
+    if (g_overlayInstance == this) {
+        g_overlayInstance = nullptr;
+    }
+    ImGui_ImplDX11_Shutdown();
+    ImGui_ImplWin32_Shutdown();
+    ImGui::DestroyContext();
+    m_initialized = false;
+}
+
+void DebugOverlay::Render() {
+    if (!m_initialized || !m_visible || !m_backend) return;
+
+    ImGui_ImplDX11_NewFrame();
+    ImGui_ImplWin32_NewFrame();
+
+    const bool shiftHeld = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    ImGuiIO& io = ImGui::GetIO();
+    if (shiftHeld && m_hasDirectInputMouse) {
+        io.AddMousePosEvent(m_diMouseX, m_diMouseY);
+        io.AddMouseButtonEvent(0, m_diMouseDown[0]);
+        io.AddMouseButtonEvent(1, m_diMouseDown[1]);
+        io.AddMouseButtonEvent(2, m_diMouseDown[2]);
+        if (std::fabs(m_diWheelAccum) > 1e-4f) {
+            io.AddMouseWheelEvent(0.0f, m_diWheelAccum);
+            m_diWheelAccum = 0.0f;
+        }
+        io.MouseDrawCursor = true;
+    } else {
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+        io.AddMouseButtonEvent(0, false);
+        io.AddMouseButtonEvent(1, false);
+        io.AddMouseButtonEvent(2, false);
+        m_diWheelAccum = 0.0f;
+        io.MouseDrawCursor = false;
+    }
+
+    ImGui::NewFrame();
+    m_wantCaptureMouse = shiftHeld && io.WantCaptureMouse;
+
+    const FrameStats stats = m_backend->GetStats();
+    DebugOverrides& ov = m_backend->GetOverrides();
+
+    ImGui::SetNextWindowSize(ImVec2(450.f * m_uiScale, 560.f * m_uiScale), ImGuiCond_FirstUseEver);
+    const ImGuiWindowFlags winFlags = shiftHeld ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoInputs;
+    if (ImGui::Begin("Star Wolves DX11 Debug [F11]", &m_visible, winFlags)) {
+        if (!m_visible) {
+            io.MouseDrawCursor = false;
+            m_wantCaptureMouse = false;
+        }
+
+        if (shiftHeld) {
+            ImGui::TextColored(ImVec4(0.45f, 1.0f, 0.45f, 1.0f), "[SHIFT held - Overlay interactive]");
+        } else {
+            ImGui::TextDisabled("Hold [SHIFT] to click/drag overlay (click-through otherwise)");
+        }
+
+        const float gameUiScale = static_cast<float>(stats.height) / static_cast<float>(std::max(1u, stats.virtualHeight));
+        ImGui::Text("Backend: %s", m_backend->GetBackendName());
+        ImGui::Text("Render: %u x %u (%s)", stats.width, stats.height,
+                    stats.borderless ? "Borderless Fullscreen" : "Windowed");
+        ImGui::Text("UI Virtual: %u x %u (%.2fx)", stats.virtualWidth, stats.virtualHeight, gameUiScale);
+        ImGui::Text("FPS: %.1f (%.2f ms)", stats.fps, stats.frameMs);
+        ImGui::Text("Engine Hooks: %s (3D layers/frames: %llu)",
+                    EngineHooks::IsInstalled() ? "Active" : "Inactive",
+                    static_cast<unsigned long long>(EngineHooks::GetLayerRenderCount()));
+        const uint32_t l17Fixes = EngineHooks::GetLayer17FixCount();
+        if (l17Fixes > 0) {
+            ImGui::Text("Projectile Bugfix (Layer 0x17): Active (prev=0x%08X -> 1)",
+                        EngineHooks::GetLayer17LastRawValue());
+        } else {
+            ImGui::Text("Projectile Bugfix (Layer 0x17): Armed");
+        }
+
+        ImGui::SeparatorText("Display & UI Scaling");
+        static const char* kScaleLabels[] = {
+            "Auto (1080p ref)", "1.0x (Native)", "1.5x", "2.0x", "2.5x", "3.0x"
+        };
+        static const float kScaleValues[] = { 0.0f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f };
+        if (ImGui::Combo("UI Scale", &m_scalePresetIdx, kScaleLabels, IM_ARRAYSIZE(kScaleLabels))) {
+            Config::Get().uiScale = kScaleValues[m_scalePresetIdx];
+            m_savedNotice = false;
+        }
+        if (ImGui::Button("Save to sw_dx11.ini")) {
+            Config::Get().uiScale = kScaleValues[m_scalePresetIdx];
+            Config::Get().SaveDisplaySettings();
+            m_savedNotice = true;
+        }
+        if (m_savedNotice) {
+            ImGui::SameLine();
+            ImGui::TextUnformatted("Saved! Restart game to apply UI scale.");
+        }
+
+        ImGui::SeparatorText("Pass Breakdown");
+        ImGui::Text("3D Pass: %u draw calls | %u tris", stats.drawCalls3D, stats.triangles3D);
+        ImGui::Text("UI Pass: %u draw calls | %u tris", stats.drawCallsUI, stats.trianglesUI);
+        ImGui::Text("Active GPU Textures: %u", stats.activeTextureCount);
+
+        ImGui::SeparatorText("Render Toggles");
+        ImGui::Checkbox("Show 3D Pass", &ov.show3D);
+        ImGui::SameLine();
+        ImGui::Checkbox("Show UI Pass", &ov.showUI);
+        ImGui::Checkbox("Wireframe", &ov.wireframe);
+        ImGui::SameLine();
+        ImGui::Checkbox("VSync", &ov.vsync);
+        ImGui::Checkbox("Disable Lighting", &ov.disableLighting);
+        ImGui::SameLine();
+        ImGui::Checkbox("Disable Fog", &ov.disableFog);
+        ImGui::Checkbox("Disable AlphaTest", &ov.disableAlphaTest);
+
+        int aniso = static_cast<int>(ov.forceAnisotropy);
+        if (ImGui::SliderInt("Force Anisotropy", &aniso, 1, 16)) {
+            ov.forceAnisotropy = static_cast<uint32_t>(aniso);
+        }
+
+        if (ImGui::CollapsingHeader("Texture Inspector")) {
+            ImGui::InputText("Filter", m_texFilter, sizeof(m_texFilter));
+            auto texList = m_backend->GetTextureList();
+            if (ImGui::BeginTable("TexTable", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY, ImVec2(0, 180.f * m_uiScale))) {
+                ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 40.f * m_uiScale);
+                ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed, 85.f * m_uiScale);
+                ImGui::TableSetupColumn("Mips", ImGuiTableColumnFlags_WidthFixed, 40.f * m_uiScale);
+                ImGui::TableSetupColumn("VFS Path");
+                ImGui::TableHeadersRow();
+                for (const auto& t : texList) {
+                    if (!StrContainsCI(t.debugName, m_texFilter)) continue;
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0); ImGui::Text("%u", t.handle);
+                    ImGui::TableSetColumnIndex(1); ImGui::Text("%ux%u", t.width, t.height);
+                    ImGui::TableSetColumnIndex(2); ImGui::Text("%u", t.mipLevels);
+                    ImGui::TableSetColumnIndex(3); ImGui::TextUnformatted(t.debugName.empty() ? "<unnamed>" : t.debugName.c_str());
+                }
+                ImGui::EndTable();
+            }
+        }
+
+        if (ImGui::CollapsingHeader("Recent Logs")) {
+            auto lines = Logger::GetRecentLines();
+            if (ImGui::BeginChild("LogScroll", ImVec2(0, 160.f * m_uiScale), true)) {
+                for (const auto& l : lines) {
+                    ImGui::TextUnformatted(l.c_str());
+                }
+                if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) {
+                    ImGui::SetScrollHereY(1.0f);
+                }
+            }
+            ImGui::EndChild();
+        }
+    }
+    ImGui::End();
+
+    m_wantCaptureMouse = m_visible && shiftHeld && (io.WantCaptureMouse || ImGui::IsAnyItemActive());
+
+    ImGui::Render();
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+}
+
+} // namespace sw

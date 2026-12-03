@@ -1,0 +1,226 @@
+#include "EngineHooks.h"
+#include "../config/Config.h"
+#include "../config/Logger.h"
+#include "../ui/DebugOverlay.h"
+
+#include <MinHook.h>
+#include <Windows.h>
+#include <atomic>
+
+namespace sw {
+
+namespace {
+
+constexpr DWORD kExpectedTimeDateStamp = 0x430EFB16;
+constexpr DWORD kExpectedSizeOfImage   = 0x00312000;
+
+constexpr uintptr_t kAddrLoadTexture        = 0x0045EFA0;
+constexpr uintptr_t kAddrLoadTextureEx      = 0x0045F100;
+constexpr uintptr_t kAddrRenderAllLayers    = 0x00427550;
+constexpr uintptr_t kAddrLayer17Ctor        = 0x00428290;
+constexpr uintptr_t kAddrSetDeviceCoopLevel = 0x00423260;
+constexpr uintptr_t kAddrInputPoll          = 0x00423EF0;
+
+using FnLoadTexture        = void*    (__thiscall*)(void* thisPtr, const char* path);
+using FnLoadTextureEx      = void*    (__thiscall*)(void* thisPtr, const char* path, void* params);
+using FnRenderAllLayers    = void     (__thiscall*)(void* thisPtr, uint32_t param1);
+using FnLayer17Ctor        = void*    (__thiscall*)(void* thisPtr, void* sceneMgr);
+using FnSetDeviceCoopLevel = int      (__thiscall*)(void* thisPtr, int deviceId, uint32_t flags);
+using FnInputPoll          = uint32_t (__thiscall*)(void* thisPtr, int deviceId, float dt);
+
+FnLoadTexture        g_origLoadTexture = nullptr;
+FnLoadTextureEx      g_origLoadTextureEx = nullptr;
+FnRenderAllLayers    g_origRenderAllLayers = nullptr;
+FnLayer17Ctor        g_origLayer17Ctor = nullptr;
+FnSetDeviceCoopLevel g_origSetDeviceCoopLevel = nullptr;
+FnInputPoll          g_origInputPoll = nullptr;
+
+bool g_installed = false;
+thread_local std::string g_loadingTexPath;
+thread_local bool g_in3DLayer = false;
+std::atomic<uint64_t> g_layerRenderCount{0};
+std::atomic<uint32_t> g_layer17FixCount{0};
+std::atomic<uint32_t> g_layer17LastRawVal{0};
+
+struct ScopedTexPath {
+    std::string prev;
+    explicit ScopedTexPath(const char* path) : prev(std::move(g_loadingTexPath)) {
+        g_loadingTexPath = path ? path : "";
+    }
+    ~ScopedTexPath() {
+        g_loadingTexPath = std::move(prev);
+    }
+};
+
+void* __fastcall Hook_LoadTexture(void* ecx, void*, const char* path) {
+    ScopedTexPath guard(path);
+    return g_origLoadTexture(ecx, path);
+}
+
+void* __fastcall Hook_LoadTextureEx(void* ecx, void*, const char* path, void* params) {
+    ScopedTexPath guard(path);
+    return g_origLoadTextureEx(ecx, path, params);
+}
+
+void __fastcall Hook_RenderAllLayers(void* ecx, void*, uint32_t param1) {
+    g_in3DLayer = true;
+    g_layerRenderCount.fetch_add(1, std::memory_order_relaxed);
+    g_origRenderAllLayers(ecx, param1);
+    g_in3DLayer = false;
+}
+
+void* __fastcall Hook_Layer17Ctor(void* ecx, void*, void* sceneMgr) {
+    void* result = g_origLayer17Ctor(ecx, sceneMgr);
+    if (result) {
+        auto* updateFlag = reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(result) + 0x1C);
+        const uint32_t rawVal = *updateFlag;
+        *updateFlag = 1;
+        g_layer17LastRawVal.store(rawVal, std::memory_order_relaxed);
+        g_layer17FixCount.fetch_add(1, std::memory_order_relaxed);
+        SW_LOG_INFO("Fixed StarWolves.exe Layer 0x17 uninitialized m_bUpdate @ %p+0x1C (was 0x%08X -> 1)",
+                    result, rawVal);
+    }
+    return result;
+}
+
+int __fastcall Hook_SetDeviceCoopLevel(void* ecx, void*, int deviceId, uint32_t flags) {
+    const uint32_t origFlags = flags;
+    if (Config::Get().borderlessWindowed && (flags & 0x1u)) {
+        flags = (flags & ~0x1u) | 0x2u; // DISCL_EXCLUSIVE -> DISCL_NONEXCLUSIVE
+        SW_LOG_INFO("DirectInput8 device %d coop level adjusted 0x%X -> 0x%X (Borderless)",
+                    deviceId, origFlags, flags);
+    }
+    return g_origSetDeviceCoopLevel(ecx, deviceId, flags);
+}
+
+uint32_t __fastcall Hook_InputPoll(void* ecx, void*, int deviceId, float dt) {
+    uint32_t ret = g_origInputPoll(ecx, deviceId, dt);
+    if (deviceId == 1 && ecx) {
+        auto* base = reinterpret_cast<uint8_t*>(ecx);
+        const float virtX = *reinterpret_cast<const float*>(base + 0x824);
+        const float virtY = *reinterpret_cast<const float*>(base + 0x828);
+        const float rawWheel = *reinterpret_cast<const float*>(base + 0x834);
+        const float wheelSens = *reinterpret_cast<const float*>(base + 0x18);
+        const float denom = (wheelSens > 1e-4f) ? (120.0f * wheelSens) : 120.0f;
+        const float wheelNotches = rawWheel / denom;
+
+        auto* lmb = reinterpret_cast<int32_t*>(base + 0x854);
+        auto* rmb = reinterpret_cast<int32_t*>(base + 0x858);
+        auto* mmb = reinterpret_cast<int32_t*>(base + 0x85C);
+
+        const bool swallow = DebugOverlay::HandleDirectInputMouse(
+            virtX, virtY, (*lmb < 0), (*rmb < 0), (*mmb < 0), wheelNotches);
+        if (swallow) {
+            *lmb = 0;
+            *rmb = 0;
+            *mmb = 0;
+            *reinterpret_cast<int32_t*>(base + 0x860) = 0;
+            *reinterpret_cast<int32_t*>(base + 0x864) = 0;
+            *reinterpret_cast<int32_t*>(base + 0x868) = 0;
+            *reinterpret_cast<float*>(base + 0x834) = 0.0f;
+        }
+    }
+    return ret;
+}
+
+bool VerifyStarWolvesExePE() {
+    HMODULE exeMod = GetModuleHandleA(nullptr);
+    if (!exeMod) return false;
+
+    const auto* base = reinterpret_cast<const uint8_t*>(exeMod);
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
+
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
+
+    const DWORD ts  = nt->FileHeader.TimeDateStamp;
+    const DWORD sz  = nt->OptionalHeader.SizeOfImage;
+    const uintptr_t imgBase = reinterpret_cast<uintptr_t>(exeMod);
+
+    SW_LOG_INFO("Host PE: Base=0x%08X TimeDateStamp=0x%08X SizeOfImage=0x%08X",
+                static_cast<uint32_t>(imgBase), ts, sz);
+
+    if (ts != kExpectedTimeDateStamp || sz != kExpectedSizeOfImage || imgBase != 0x00400000) {
+        SW_LOG_ERROR("PE mismatch (expected TS=0x%08X Size=0x%08X Base=0x00400000). Engine hooks disabled.",
+                     kExpectedTimeDateStamp, kExpectedSizeOfImage);
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+bool EngineHooks::Install() {
+    if (g_installed) return true;
+    if (!VerifyStarWolvesExePE()) {
+        return false;
+    }
+
+    if (MH_Initialize() != MH_OK) {
+        SW_LOG_ERROR("MH_Initialize failed");
+        return false;
+    }
+
+    auto createAndEnable = [](uintptr_t addr, void* detour, void** orig, const char* name) -> bool {
+        MH_STATUS s1 = MH_CreateHook(reinterpret_cast<void*>(addr), detour, orig);
+        if (s1 != MH_OK) {
+            SW_LOG_ERROR("MH_CreateHook(%s @ 0x%08X) failed (%d)", name, static_cast<uint32_t>(addr), s1);
+            return false;
+        }
+        MH_STATUS s2 = MH_EnableHook(reinterpret_cast<void*>(addr));
+        if (s2 != MH_OK) {
+            SW_LOG_ERROR("MH_EnableHook(%s @ 0x%08X) failed (%d)", name, static_cast<uint32_t>(addr), s2);
+            return false;
+        }
+        SW_LOG_INFO("Hooked %s @ 0x%08X", name, static_cast<uint32_t>(addr));
+        return true;
+    };
+
+    bool ok = true;
+    ok &= createAndEnable(kAddrLoadTexture,        reinterpret_cast<void*>(&Hook_LoadTexture),        reinterpret_cast<void**>(&g_origLoadTexture),        "LoadTexture");
+    ok &= createAndEnable(kAddrLoadTextureEx,      reinterpret_cast<void*>(&Hook_LoadTextureEx),      reinterpret_cast<void**>(&g_origLoadTextureEx),      "LoadTextureEx");
+    ok &= createAndEnable(kAddrRenderAllLayers,    reinterpret_cast<void*>(&Hook_RenderAllLayers),    reinterpret_cast<void**>(&g_origRenderAllLayers),    "RenderAllLayers");
+    ok &= createAndEnable(kAddrLayer17Ctor,        reinterpret_cast<void*>(&Hook_Layer17Ctor),        reinterpret_cast<void**>(&g_origLayer17Ctor),        "Layer17Ctor");
+    ok &= createAndEnable(kAddrSetDeviceCoopLevel, reinterpret_cast<void*>(&Hook_SetDeviceCoopLevel), reinterpret_cast<void**>(&g_origSetDeviceCoopLevel), "SetDeviceCoopLevel");
+    ok &= createAndEnable(kAddrInputPoll,          reinterpret_cast<void*>(&Hook_InputPoll),          reinterpret_cast<void**>(&g_origInputPoll),          "InputPoll");
+
+    g_installed = ok;
+    if (!ok) {
+        SW_LOG_ERROR("One or more engine hooks failed; continuing with partial/no hooks");
+    }
+    return ok;
+}
+
+void EngineHooks::Uninstall() {
+    if (!g_installed) return;
+    MH_DisableHook(MH_ALL_HOOKS);
+    MH_Uninitialize();
+    g_installed = false;
+}
+
+bool EngineHooks::IsInstalled() {
+    return g_installed;
+}
+
+std::string EngineHooks::GetCurrentLoadingTexturePath() {
+    return g_loadingTexPath;
+}
+
+bool EngineHooks::IsIn3DRenderLayer() {
+    return g_in3DLayer;
+}
+
+uint64_t EngineHooks::GetLayerRenderCount() {
+    return g_layerRenderCount.load(std::memory_order_relaxed);
+}
+
+uint32_t EngineHooks::GetLayer17FixCount() {
+    return g_layer17FixCount.load(std::memory_order_relaxed);
+}
+
+uint32_t EngineHooks::GetLayer17LastRawValue() {
+    return g_layer17LastRawVal.load(std::memory_order_relaxed);
+}
+
+} // namespace sw

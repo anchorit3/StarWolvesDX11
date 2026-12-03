@@ -1,0 +1,141 @@
+#include "Config.h"
+
+#include <Windows.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+namespace sw {
+
+Config& Config::Get() {
+    static Config instance;
+    return instance;
+}
+
+void Config::LoadFromDllModule(void* hModule) {
+    char modPath[MAX_PATH] = {};
+    GetModuleFileNameA(static_cast<HMODULE>(hModule), modPath, MAX_PATH);
+    std::string full(modPath);
+    size_t slash = full.find_last_of("\\/");
+    dllDirectory = (slash != std::string::npos) ? full.substr(0, slash + 1) : ".\\";
+
+    std::string iniPath = dllDirectory + "sw_dx11.ini";
+
+    borderlessWindowed = GetPrivateProfileIntA("General", "BorderlessWindowed", 1, iniPath.c_str()) != 0;
+    renderWidth        = static_cast<uint32_t>(GetPrivateProfileIntA("General", "RenderWidth", 0, iniPath.c_str()));
+    renderHeight       = static_cast<uint32_t>(GetPrivateProfileIntA("General", "RenderHeight", 0, iniPath.c_str()));
+
+    char floatBuf[64] = {};
+    GetPrivateProfileStringA("General", "UIScale", "0.0", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    uiScale = std::strtof(floatBuf, nullptr);
+
+    GetPrivateProfileStringA("General", "OverlayScale", "0.0", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    overlayScale = std::strtof(floatBuf, nullptr);
+
+    vsync              = GetPrivateProfileIntA("General", "VSync", 0, iniPath.c_str()) != 0;
+    enableHooks        = GetPrivateProfileIntA("General", "EnableHooks", 1, iniPath.c_str()) != 0;
+    enableOverlay      = GetPrivateProfileIntA("General", "EnableOverlay", 1, iniPath.c_str()) != 0;
+    logLevel           = GetPrivateProfileIntA("General", "LogLevel", 1, iniPath.c_str());
+    forceAnisotropy    = static_cast<uint32_t>(GetPrivateProfileIntA("General", "ForceAnisotropy", 16, iniPath.c_str()));
+
+    char shaderBuf[MAX_PATH] = {};
+    GetPrivateProfileStringA("General", "ShaderPath", "shaders\\ffp_uber.hlsl", shaderBuf, MAX_PATH, iniPath.c_str());
+    shaderPath = shaderBuf;
+}
+
+void Config::SaveDisplaySettings() const {
+    const std::string iniPath = dllDirectory + "sw_dx11.ini";
+    char buf[64] = {};
+
+    WritePrivateProfileStringA("General", "BorderlessWindowed", borderlessWindowed ? "1" : "0", iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%u", renderWidth);
+    WritePrivateProfileStringA("General", "RenderWidth", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%u", renderHeight);
+    WritePrivateProfileStringA("General", "RenderHeight", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.2f", uiScale);
+    WritePrivateProfileStringA("General", "UIScale", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.2f", overlayScale);
+    WritePrivateProfileStringA("General", "OverlayScale", buf, iniPath.c_str());
+}
+
+void Config::ComputeResolutions(
+    void* hwndPtr,
+    uint32_t reqW,
+    uint32_t reqH,
+    bool reqWindowed,
+    uint32_t& outPhysW,
+    uint32_t& outPhysH,
+    uint32_t& outVirtW,
+    uint32_t& outVirtH,
+    bool& outBorderless) {
+    (void)reqWindowed;
+    const Config& cfg = Config::Get();
+    HWND hwnd = static_cast<HWND>(hwndPtr);
+
+    uint32_t monW = 0;
+    uint32_t monH = 0;
+    if (hwnd) {
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoA(mon, &mi)) {
+            monW = static_cast<uint32_t>(mi.rcMonitor.right - mi.rcMonitor.left);
+            monH = static_cast<uint32_t>(mi.rcMonitor.bottom - mi.rcMonitor.top);
+        }
+    }
+    if (monW == 0 || monH == 0) {
+        monW = static_cast<uint32_t>(GetSystemMetrics(SM_CXSCREEN));
+        monH = static_cast<uint32_t>(GetSystemMetrics(SM_CYSCREEN));
+    }
+    if (monW == 0 || monH == 0) {
+        monW = 1920;
+        monH = 1080;
+    }
+
+    outBorderless = cfg.borderlessWindowed;
+
+    if (cfg.renderWidth > 0 && cfg.renderHeight > 0) {
+        outPhysW = cfg.renderWidth;
+        outPhysH = cfg.renderHeight;
+    } else if (outBorderless) {
+        outPhysW = monW;
+        outPhysH = monH;
+    } else {
+        outPhysW = reqW;
+        outPhysH = reqH;
+        if (outPhysW == 0 || outPhysH == 0) {
+            RECT rc{};
+            if (hwnd && GetClientRect(hwnd, &rc)) {
+                outPhysW = static_cast<uint32_t>(rc.right - rc.left);
+                outPhysH = static_cast<uint32_t>(rc.bottom - rc.top);
+            }
+            if (outPhysW == 0) outPhysW = 1280;
+            if (outPhysH == 0) outPhysH = 720;
+        }
+    }
+
+    const float scale = (cfg.uiScale > 0.05f)
+        ? std::clamp(cfg.uiScale, 1.0f, 4.0f)
+        : ((outPhysH > 1080) ? (static_cast<float>(outPhysH) / 1080.0f) : 1.0f);
+
+    outVirtW = std::max(800u, static_cast<uint32_t>(std::lround(outPhysW / scale)) & ~1u);
+    outVirtH = std::max(600u, static_cast<uint32_t>(std::lround(outPhysH / scale)) & ~1u);
+    outVirtW = std::min(outVirtW, outPhysW);
+    outVirtH = std::min(outVirtH, outPhysH);
+}
+
+std::string Config::ResolvePath(const std::string& relativeOrAbsolute) const {
+    if (relativeOrAbsolute.size() >= 2 && relativeOrAbsolute[1] == ':') {
+        return relativeOrAbsolute;
+    }
+    if (!relativeOrAbsolute.empty() && (relativeOrAbsolute[0] == '\\' || relativeOrAbsolute[0] == '/')) {
+        return relativeOrAbsolute;
+    }
+    return dllDirectory + relativeOrAbsolute;
+}
+
+} // namespace sw
