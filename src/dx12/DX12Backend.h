@@ -193,6 +193,7 @@ private:
     void FlushQueuedDraws(bool buildRT);
     Float4 GetTextureAvgColor(TextureHandle handle) const;
     void TryRecordRTLightCandidate(const FFPState& state, const void* cpuVerts, uint32_t vcount, uint32_t stride, uint32_t startVert);
+    bool IsRTCasterDraw(const FFPState& state, PrimitiveType prim);
     void RecordDrawStats(PrimitiveType prim, uint32_t primCount, RenderPass pass);
 
     HWND m_hwnd = nullptr;
@@ -263,6 +264,9 @@ private:
     std::vector<RTBuildItem> m_rtBuildItems;
     Float4                   m_frameCameraPosWorld{0.0f, 0.0f, 0.0f, 1.0f};
     bool                     m_flushingUpload = false;
+    bool                     m_hasSample3DState = false;
+    FFPState                 m_sample3DState{};
+    PrimitiveType            m_sample3DPrim = PrimitiveType::TriangleList;
 
     uint32_t m_nextHandle = 1;
     std::unordered_map<BufferHandle, GPUBuffer> m_buffers;

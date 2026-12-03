@@ -1502,15 +1502,39 @@ void DX12Backend::BeginFrame() {
     m_stats.drawCallsUI = 0;
     m_stats.triangles3D = 0;
     m_stats.trianglesUI = 0;
+    m_hasSample3DState  = false;
     if (m_rt.IsReady()) {
-        m_queuedCmds.clear();
-        m_rtBuildItems.clear();
+        // Note: Do NOT clear m_queuedCmds/m_rtBuildItems here!
+        // The game calls IDirect3DDevice9::Clear BEFORE BeginScene(),
+        // so m_queuedCmds already holds the frame's Clear command.
         return;
     }
     EnsureSceneTargetRenderable();
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = GetSceneRTV();
     D3D12_CPU_DESCRIPTOR_HANDLE dsv = GetDsvCpu(0);
     m_cmdList->OMSetRenderTargets(1, &rtv, FALSE, m_depthTex ? &dsv : nullptr);
+}
+
+bool DX12Backend::IsRTCasterDraw(const FFPState& state, PrimitiveType prim) {
+    if (!m_rt.IsReady()) return false;
+    const uint32_t posMask = state.fvf & D3DFVF_POSITION_MASK;
+    const bool isAdditive = state.alphaBlendEnable && (state.destBlend == D3DBLEND_ONE);
+    const bool isFullVp = (state.viewport.width  >= static_cast<float>(m_virtualWidth)  * 0.65f) &&
+                          (state.viewport.height >= static_cast<float>(m_virtualHeight) * 0.65f);
+    const bool caster = state.renderPass == RenderPass::Scene3D &&
+                        posMask != D3DFVF_XYZRHW && posMask != 0 &&
+                        state.zEnable && state.zWriteEnable &&
+                        !isAdditive &&
+                        state.lightingEnable &&
+                        (state.fvf & D3DFVF_NORMAL) != 0 &&
+                        (prim == PrimitiveType::TriangleList || prim == PrimitiveType::TriangleStrip) &&
+                        isFullVp;
+    if (!caster && !m_hasSample3DState && state.renderPass == RenderPass::Scene3D && posMask != D3DFVF_XYZRHW) {
+        m_hasSample3DState = true;
+        m_sample3DState = state;
+        m_sample3DPrim = prim;
+    }
+    return caster;
 }
 
 Float4 DX12Backend::GetTextureAvgColor(TextureHandle handle) const {
@@ -1726,8 +1750,30 @@ void DX12Backend::FlushQueuedDraws(bool buildRT) {
     EnsureCommandListOpen();
 
     if (buildRT) {
+        if (m_rtBuildItems.empty() && m_stats.drawCalls3D > 0) {
+            if (m_hasSample3DState) {
+                Logger::LogOnce("DXRNoCasters3D", LogLevel::Info,
+                                "DXR: %u Scene3D draws produced 0 casters! Sample: fvf=0x%08X prim=%u zEn=%d zWr=%d alphaB=%d srcB=%u dstB=%u lit=%d vp=%.0fx%.0f virt=%ux%u",
+                                m_stats.drawCalls3D, m_sample3DState.fvf, static_cast<uint32_t>(m_sample3DPrim),
+                                m_sample3DState.zEnable ? 1 : 0, m_sample3DState.zWriteEnable ? 1 : 0,
+                                m_sample3DState.alphaBlendEnable ? 1 : 0, m_sample3DState.srcBlend, m_sample3DState.destBlend,
+                                m_sample3DState.lightingEnable ? 1 : 0,
+                                m_sample3DState.viewport.width, m_sample3DState.viewport.height,
+                                m_virtualWidth, m_virtualHeight);
+            } else {
+                Logger::LogOnce("DXRNoCasters3DNoSample", LogLevel::Info,
+                                "DXR: %u Scene3D draws produced 0 casters (no non-XYZRHW sample)",
+                                m_stats.drawCalls3D);
+            }
+        }
         m_rt.BuildScene(m_cmdList.Get(), m_frameIdx, m_totalFrames,
                         m_rtBuildItems, m_frameCameraPosWorld, m_overrides, m_fenceValue + 1);
+        if (!m_rtBuildItems.empty()) {
+            Logger::LogOnce("DXRFirstTLASBuild", LogLevel::Info,
+                            "DXR first active TLAS: items=%zu cachedBLAS=%u tlasInstances=%u dynLights=%u",
+                            m_rtBuildItems.size(), m_rt.GetCachedBlasCount(),
+                            m_rt.GetLastTlasInstances(), m_rt.GetLastDynLightCount());
+        }
     } else {
         DebugOverrides disabledOv = m_overrides;
         disabledOv.rtEnabled = false;
@@ -1906,18 +1952,7 @@ void DX12Backend::Draw(PrimitiveType prim, BufferHandle vb, uint32_t startVertex
     auto& gvb = vbIt->second;
 
     const bool deferred = m_rt.IsReady();
-    const uint32_t posMask = state.fvf & D3DFVF_POSITION_MASK;
-    const bool isFullVp = (state.viewport.width  >= static_cast<float>(m_virtualWidth)  * 0.65f) &&
-                          (state.viewport.height >= static_cast<float>(m_virtualHeight) * 0.65f);
-    const bool isCaster = deferred &&
-                          state.renderPass == RenderPass::Scene3D &&
-                          posMask != D3DFVF_XYZRHW && posMask != 0 &&
-                          state.zEnable && state.zWriteEnable &&
-                          !state.alphaBlendEnable &&
-                          state.lightingEnable &&
-                          (state.fvf & D3DFVF_NORMAL) != 0 &&
-                          (prim == PrimitiveType::TriangleList || prim == PrimitiveType::TriangleStrip) &&
-                          isFullVp;
+    const bool isCaster = IsRTCasterDraw(state, prim);
 
     const uint32_t vertCount = PrimCountToVertexCount(prim, primCount);
     const uint32_t startByte = startVertex * state.vertexStride;
@@ -2083,18 +2118,7 @@ void DX12Backend::DrawIndexed(PrimitiveType prim, BufferHandle vb, BufferHandle 
     auto& gib = ibIt->second;
 
     const bool deferred = m_rt.IsReady();
-    const uint32_t posMask = state.fvf & D3DFVF_POSITION_MASK;
-    const bool isFullVp = (state.viewport.width  >= static_cast<float>(m_virtualWidth)  * 0.65f) &&
-                          (state.viewport.height >= static_cast<float>(m_virtualHeight) * 0.65f);
-    const bool isCaster = deferred &&
-                          state.renderPass == RenderPass::Scene3D &&
-                          posMask != D3DFVF_XYZRHW && posMask != 0 &&
-                          state.zEnable && state.zWriteEnable &&
-                          !state.alphaBlendEnable &&
-                          state.lightingEnable &&
-                          (state.fvf & D3DFVF_NORMAL) != 0 &&
-                          (prim == PrimitiveType::TriangleList || prim == PrimitiveType::TriangleStrip) &&
-                          isFullVp;
+    const bool isCaster = IsRTCasterDraw(state, prim);
 
     const uint32_t stripIdxBytes = (isCaster && (prim == PrimitiveType::TriangleStrip || baseVertex < 0))
         ? (primCount * 3u * 4u)
@@ -2255,18 +2279,7 @@ void DX12Backend::DrawUser(PrimitiveType prim, const void* vdata, uint32_t vcoun
     if (state.renderPass == RenderPass::UI      && !m_overrides.showUI) return;
 
     const bool deferred = m_rt.IsReady();
-    const uint32_t posMask = state.fvf & D3DFVF_POSITION_MASK;
-    const bool isFullVp = (state.viewport.width  >= static_cast<float>(m_virtualWidth)  * 0.65f) &&
-                          (state.viewport.height >= static_cast<float>(m_virtualHeight) * 0.65f);
-    const bool isCaster = deferred &&
-                          state.renderPass == RenderPass::Scene3D &&
-                          posMask != D3DFVF_XYZRHW && posMask != 0 &&
-                          state.zEnable && state.zWriteEnable &&
-                          !state.alphaBlendEnable &&
-                          state.lightingEnable &&
-                          (state.fvf & D3DFVF_NORMAL) != 0 &&
-                          (prim == PrimitiveType::TriangleList || prim == PrimitiveType::TriangleStrip) &&
-                          isFullVp;
+    const bool isCaster = IsRTCasterDraw(state, prim);
 
     const uint32_t vbBytes = vcount * stride;
     const uint32_t idxBytes = (idata && icount > 0) ? (icount * (index32 ? 4u : 2u)) : 0u;

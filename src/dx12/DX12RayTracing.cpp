@@ -578,6 +578,15 @@ void DX12RayTracing::BuildScene(ID3D12GraphicsCommandList* cmd,
     }
 
     if (instCount == 0) {
+        if (!items.empty()) {
+            const auto& f = items[0];
+            Logger::LogOnce("DXRZeroInstances", LogLevel::Info,
+                            "DXR BuildScene skipped all %zu items! First item: vbVA=%llX vbSize=%u stride=%u baseV=%d start=%u prim=%u hasIB=%d ibVA=%llX ibSize=%u idx32=%d",
+                            items.size(), static_cast<unsigned long long>(f.vbGpuVA),
+                            f.vbSizeBytes, f.vertexStride, f.baseVertex, f.startIndexOrVertex,
+                            f.primCount, f.hasIB ? 1 : 0,
+                            static_cast<unsigned long long>(f.ibGpuVA), f.ibSizeBytes, f.index32 ? 1 : 0);
+        }
         writeDisabledCB();
         return;
     }
