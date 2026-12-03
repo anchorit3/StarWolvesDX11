@@ -8,6 +8,7 @@
 #endif
 #include <d3d9.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 
@@ -250,6 +251,41 @@ Float4 ComputeAverageTextureColor(RHIFormat fmt, uint32_t w, uint32_t h, const u
         static_cast<float>(sumB / count),
         1.0f
     };
+}
+
+void ClassifyTextureName(const std::string& name, bool& outIsTacticalUI, bool& outIsLightEmitter) {
+    outIsTacticalUI = false;
+    outIsLightEmitter = false;
+    if (name.empty()) return;
+
+    std::string lower = name;
+    for (char& c : lower) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+
+    static constexpr const char* kTacticalUIKeywords[] = {
+        "ship_selection", "selection_mark", "select", "waypoint", "radar",
+        "white_circle", "hline", "nav_", "interface", "cursor", "gui",
+        "font", "lensflare", "planetglow", "sky_stars", "sun.dds"
+    };
+    for (const char* kw : kTacticalUIKeywords) {
+        if (lower.find(kw) != std::string::npos) {
+            outIsTacticalUI = true;
+            return;
+        }
+    }
+
+    static constexpr const char* kLightEmitterKeywords[] = {
+        "laser", "plasma", "explos", "fire", "spark", "engine", "flare",
+        "glow", "beam", "shield", "portal_glow", "portal_circle", "rocket",
+        "flash", "bolt", "muzzle", "aura"
+    };
+    for (const char* kw : kLightEmitterKeywords) {
+        if (lower.find(kw) != std::string::npos) {
+            outIsLightEmitter = true;
+            return;
+        }
+    }
 }
 
 } // namespace
@@ -1329,8 +1365,21 @@ TextureHandle DX12Backend::CreateTextureInternal(TextureHandle handle, const Tex
     srvDesc.Texture2D.MipLevels = rd.MipLevels;
     m_device->CreateShaderResourceView(tex.Get(), &srvDesc, GetSrvCpu(srvSlot));
 
+    bool isTacUI = false;
+    bool isLightEmit = false;
+    ClassifyTextureName(desc.debugName, isTacUI, isLightEmit);
+
+    GPUTexture gt{};
+    gt.desc           = desc;
+    gt.dxgiFormat     = rd.Format;
+    gt.texture        = std::move(tex);
+    gt.state          = initState;
+    gt.srvSlot        = srvSlot;
+    gt.isTacticalUI   = isTacUI;
+    gt.isLightEmitter = isLightEmit;
+
     std::lock_guard<std::mutex> lock(m_texMutex);
-    m_textures.emplace(handle, GPUTexture{desc, rd.Format, std::move(tex), initState, srvSlot});
+    m_textures.emplace(handle, std::move(gt));
     return handle;
 }
 
@@ -1414,10 +1463,17 @@ void DX12Backend::UpdateTextureMip(TextureHandle handle, uint32_t mip, const voi
 }
 
 void DX12Backend::SetTextureDebugName(TextureHandle handle, const char* name) {
+    bool isTacUI = false;
+    bool isLightEmit = false;
+    if (name) {
+        ClassifyTextureName(name, isTacUI, isLightEmit);
+    }
     std::lock_guard<std::mutex> lock(m_texMutex);
     auto it = m_textures.find(handle);
     if (it != m_textures.end() && name) {
         it->second.desc.debugName = name;
+        it->second.isTacticalUI   = isTacUI;
+        it->second.isLightEmitter = isLightEmit;
     }
 }
 
@@ -1563,17 +1619,41 @@ Float4 DX12Backend::GetTextureAvgColor(TextureHandle handle) const {
     return {0.65f, 0.65f, 0.70f, 1.0f};
 }
 
-void DX12Backend::TryRecordRTLightCandidate(const FFPState& state,
+void DX12Backend::GetTextureFlags(TextureHandle handle, bool& outIsTacticalUI, bool& outIsLightEmitter) const {
+    outIsTacticalUI = false;
+    outIsLightEmitter = false;
+    if (handle == 0) return;
+    std::lock_guard<std::mutex> lock(m_texMutex);
+    auto it = m_textures.find(handle);
+    if (it != m_textures.end()) {
+        outIsTacticalUI   = it->second.isTacticalUI;
+        outIsLightEmitter = it->second.isLightEmitter;
+    }
+}
+
+void DX12Backend::TryRecordRTLightCandidate(PrimitiveType prim,
+                                             const FFPState& state,
                                              const void* cpuVerts,
                                              uint32_t vcount,
                                              uint32_t stride,
                                              uint32_t startVert) {
     if (!m_rt.IsReady()) return;
     const uint32_t posMask = state.fvf & D3DFVF_POSITION_MASK;
+    const bool isTriPrim = (prim == PrimitiveType::TriangleList ||
+                            prim == PrimitiveType::TriangleStrip ||
+                            prim == PrimitiveType::TriangleFan);
     const bool isFullVp = (state.viewport.width  >= static_cast<float>(m_virtualWidth)  * 0.65f) &&
                           (state.viewport.height >= static_cast<float>(m_virtualHeight) * 0.65f);
-    if (state.renderPass != RenderPass::Scene3D || posMask == D3DFVF_XYZRHW || posMask == 0 ||
+    if (!isTriPrim || !state.zEnable || state.boundTextures[0] == 0 ||
+        state.renderPass != RenderPass::Scene3D || posMask == D3DFVF_XYZRHW || posMask == 0 ||
         !state.alphaBlendEnable || state.destBlend != D3DBLEND_ONE || !isFullVp) {
+        return;
+    }
+
+    bool isTacticalUI = false;
+    bool isLightEmitter = false;
+    GetTextureFlags(state.boundTextures[0], isTacticalUI, isLightEmitter);
+    if (isTacticalUI || !isLightEmitter) {
         return;
     }
 
@@ -1723,11 +1803,8 @@ bool DX12Backend::PrepareDrawState(const FFPState& state, PrimitiveType prim, Qu
     auto cbAlloc = AllocateUpload(tSize + lSize + pSize, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
     if (!cbAlloc.cpu) return false;
 
-    DX12Pipeline::FillConstantBuffers(
-        state, m_overrides, virtW, virtH, physVp.MinDepth, physVp.MaxDepth,
-        cbAlloc.cpu, cbAlloc.cpu + tSize, cbAlloc.cpu + tSize + lSize, isFullVp);
-
     uint32_t srvSlots[2] = { kSlotWhiteTex, kSlotWhiteTex };
+    bool tex0IsTacticalUI = false;
     {
         std::lock_guard<std::mutex> lock(m_texMutex);
         for (int i = 0; i < 2; ++i) {
@@ -1735,10 +1812,22 @@ bool DX12Backend::PrepareDrawState(const FFPState& state, PrimitiveType prim, Qu
                 auto it = m_textures.find(state.boundTextures[i]);
                 if (it != m_textures.end()) {
                     srvSlots[i] = it->second.srvSlot;
+                    if (i == 0) {
+                        tex0IsTacticalUI = it->second.isTacticalUI;
+                    }
                 }
             }
         }
     }
+
+    const bool isTriPrim = (prim == PrimitiveType::TriangleList ||
+                            prim == PrimitiveType::TriangleStrip ||
+                            prim == PrimitiveType::TriangleFan);
+    const bool allowHdrBoost = isTriPrim && state.zEnable && (state.boundTextures[0] != 0) && !tex0IsTacticalUI;
+
+    DX12Pipeline::FillConstantBuffers(
+        state, m_overrides, virtW, virtH, physVp.MinDepth, physVp.MaxDepth,
+        cbAlloc.cpu, cbAlloc.cpu + tSize, cbAlloc.cpu + tSize + lSize, isFullVp, allowHdrBoost);
 
     outCmd.type          = QueuedCmd::Type::Draw;
     outCmd.pso           = pso;
@@ -1914,15 +2003,8 @@ bool DX12Backend::BindDrawState(const FFPState& state, PrimitiveType prim) {
     auto cbAlloc = AllocateUpload(tSize + lSize + pSize, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
     if (!cbAlloc.cpu) return false;
 
-    DX12Pipeline::FillConstantBuffers(
-        state, m_overrides, virtW, virtH, physVp.MinDepth, physVp.MaxDepth,
-        cbAlloc.cpu, cbAlloc.cpu + tSize, cbAlloc.cpu + tSize + lSize, false);
-
-    m_cmdList->SetGraphicsRootConstantBufferView(0, cbAlloc.gpuVA);
-    m_cmdList->SetGraphicsRootConstantBufferView(1, cbAlloc.gpuVA + tSize);
-    m_cmdList->SetGraphicsRootConstantBufferView(2, cbAlloc.gpuVA + tSize + lSize);
-
     uint32_t srvSlots[2] = { kSlotWhiteTex, kSlotWhiteTex };
+    bool tex0IsTacticalUI = false;
     {
         std::lock_guard<std::mutex> lock(m_texMutex);
         for (int i = 0; i < 2; ++i) {
@@ -1930,10 +2012,27 @@ bool DX12Backend::BindDrawState(const FFPState& state, PrimitiveType prim) {
                 auto it = m_textures.find(state.boundTextures[i]);
                 if (it != m_textures.end()) {
                     srvSlots[i] = it->second.srvSlot;
+                    if (i == 0) {
+                        tex0IsTacticalUI = it->second.isTacticalUI;
+                    }
                 }
             }
         }
     }
+
+    const bool isTriPrim = (prim == PrimitiveType::TriangleList ||
+                            prim == PrimitiveType::TriangleStrip ||
+                            prim == PrimitiveType::TriangleFan);
+    const bool allowHdrBoost = isTriPrim && state.zEnable && (state.boundTextures[0] != 0) && !tex0IsTacticalUI;
+
+    DX12Pipeline::FillConstantBuffers(
+        state, m_overrides, virtW, virtH, physVp.MinDepth, physVp.MaxDepth,
+        cbAlloc.cpu, cbAlloc.cpu + tSize, cbAlloc.cpu + tSize + lSize, false, allowHdrBoost);
+
+    m_cmdList->SetGraphicsRootConstantBufferView(0, cbAlloc.gpuVA);
+    m_cmdList->SetGraphicsRootConstantBufferView(1, cbAlloc.gpuVA + tSize);
+    m_cmdList->SetGraphicsRootConstantBufferView(2, cbAlloc.gpuVA + tSize + lSize);
+
     m_cmdList->SetGraphicsRootDescriptorTable(3, GetSrvGpu(srvSlots[0]));
     m_cmdList->SetGraphicsRootDescriptorTable(4, GetSrvGpu(srvSlots[1]));
     m_cmdList->SetGraphicsRootDescriptorTable(5, m_pipeline.GetOrCreateSampler(state.samplers[0], m_overrides.forceAnisotropy));
@@ -2094,7 +2193,7 @@ void DX12Backend::Draw(PrimitiveType prim, BufferHandle vb, uint32_t startVertex
             const uint32_t availVerts = (gvb.desc.isDynamic && state.vertexStride > 0)
                 ? static_cast<uint32_t>(gvb.cpuData.size() / state.vertexStride)
                 : 0u;
-            TryRecordRTLightCandidate(state, gvb.desc.isDynamic ? gvb.cpuData.data() : nullptr,
+            TryRecordRTLightCandidate(prim, state, gvb.desc.isDynamic ? gvb.cpuData.data() : nullptr,
                                       availVerts, state.vertexStride, startVertex);
         }
     } else {
@@ -2348,13 +2447,13 @@ void DX12Backend::DrawIndexed(PrimitiveType prim, BufferHandle vb, BufferHandle 
         } else {
             if (usedDynamicVBSlice && state.vertexStride > 0) {
                 const uint32_t sliceVerts = sliceVbBytes / state.vertexStride;
-                TryRecordRTLightCandidate(state, gvb.cpuData.data() + static_cast<size_t>(minVert) * state.vertexStride,
+                TryRecordRTLightCandidate(prim, state, gvb.cpuData.data() + static_cast<size_t>(minVert) * state.vertexStride,
                                           sliceVerts, state.vertexStride, 0u);
             } else {
                 const uint32_t availVerts = (gvb.desc.isDynamic && state.vertexStride > 0)
                     ? static_cast<uint32_t>(gvb.cpuData.size() / state.vertexStride)
                     : 0u;
-                TryRecordRTLightCandidate(state, gvb.desc.isDynamic ? gvb.cpuData.data() : nullptr,
+                TryRecordRTLightCandidate(prim, state, gvb.desc.isDynamic ? gvb.cpuData.data() : nullptr,
                                           availVerts, state.vertexStride, baseVertex >= 0 ? static_cast<uint32_t>(baseVertex) : 0u);
             }
         }
@@ -2508,7 +2607,7 @@ void DX12Backend::DrawUser(PrimitiveType prim, const void* vdata, uint32_t vcoun
                 m_rtBuildItems.push_back(item);
             }
         } else {
-            TryRecordRTLightCandidate(state, vdata, vcount, stride, 0u);
+            TryRecordRTLightCandidate(prim, state, vdata, vcount, stride, 0u);
         }
     } else {
         m_cmdList->IASetVertexBuffers(0, 1, &vbv);

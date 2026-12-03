@@ -691,7 +691,8 @@ void DX12Pipeline::FillConstantBuffers(const FFPState& state,
                                        void* outTransform,
                                        void* outLighting,
                                        void* outPixel,
-                                       bool isFullViewport) {
+                                       bool isFullViewport,
+                                       bool allowHdrBoost) {
     const float virtX = state.viewport.x;
     const float virtY = state.viewport.y;
     const float virtW = vpWidth > 0.f ? vpWidth : 1.f;
@@ -814,7 +815,7 @@ void DX12Pipeline::FillConstantBuffers(const FFPState& state,
         cb->FogEnd = state.fogEnd;
         cb->FogDensity = state.fogDensity;
         cb->OverrideFlags = (overrides.disableFog ? 1u : 0u) | (overrides.disableAlphaTest ? 2u : 0u);
-        cb->HdrOutputGain = (overrides.hdrBloomEnabled && isAdditive) ? overrides.additiveHdrBoost : 1.0f;
+        cb->HdrOutputGain = (overrides.hdrBloomEnabled && isAdditive && allowHdrBoost) ? overrides.additiveHdrBoost : 1.0f;
         cb->PerPixelFlags = (usePerPixel ? 1u : 0u) | (enhancedMats ? 2u : 0u) | (allowRT ? 4u : 0u);
         cb->SpecStrength = overrides.specularStrength;
         cb->SpecPower = overrides.specularPower;

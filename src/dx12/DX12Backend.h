@@ -123,6 +123,8 @@ private:
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
         uint32_t srvSlot = 0;
         Float4 avgColor{0.65f, 0.65f, 0.70f, 1.0f};
+        bool isTacticalUI = false;
+        bool isLightEmitter = false;
     };
 
     struct QueuedCmd {
@@ -192,7 +194,8 @@ private:
     void ExecuteClearImmediate(bool color, bool depth, bool stencil, uint32_t argb, float z, uint32_t s);
     void FlushQueuedDraws(bool buildRT);
     Float4 GetTextureAvgColor(TextureHandle handle) const;
-    void TryRecordRTLightCandidate(const FFPState& state, const void* cpuVerts, uint32_t vcount, uint32_t stride, uint32_t startVert);
+    void GetTextureFlags(TextureHandle handle, bool& outIsTacticalUI, bool& outIsLightEmitter) const;
+    void TryRecordRTLightCandidate(PrimitiveType prim, const FFPState& state, const void* cpuVerts, uint32_t vcount, uint32_t stride, uint32_t startVert);
     bool IsRTCasterDraw(const FFPState& state, PrimitiveType prim);
     void RecordDrawStats(PrimitiveType prim, uint32_t primCount, RenderPass pass);
 

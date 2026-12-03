@@ -51,7 +51,8 @@ public:
                                     void* outTransform,
                                     void* outLighting,
                                     void* outPixel,
-                                    bool isFullViewport = true);
+                                    bool isFullViewport = true,
+                                    bool allowHdrBoost = true);
 
 private:
     struct PSOKey {
