@@ -222,6 +222,13 @@ struct DebugOverrides {
     float bloomKnee = 0.50f;
     float additiveHdrBoost = 2.50f;
     float exposure = 1.00f;
+
+    bool perPixelLighting = true;
+    float specularStrength = 0.45f;
+    float specularPower = 40.0f;
+    float rimStrength = 0.28f;
+    float rimPower = 3.50f;
+    float microBumpStrength = 0.30f;
 };
 
 struct TextureInfoEntry {

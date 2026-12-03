@@ -268,6 +268,12 @@ bool DX11Backend::Init(HWND hwnd, uint32_t width, uint32_t height, uint32_t virt
     m_overrides.bloomKnee = cfg.bloomKnee;
     m_overrides.additiveHdrBoost = cfg.additiveHdrBoost;
     m_overrides.exposure = cfg.exposure;
+    m_overrides.perPixelLighting = cfg.perPixelLighting;
+    m_overrides.specularStrength = cfg.specularStrength;
+    m_overrides.specularPower = cfg.specularPower;
+    m_overrides.rimStrength = cfg.rimStrength;
+    m_overrides.rimPower = cfg.rimPower;
+    m_overrides.microBumpStrength = cfg.microBumpStrength;
 
     m_dxgiMod = LoadSystemDLL("dxgi.dll");
     m_d3d11Mod = LoadSystemDLL("d3d11.dll");

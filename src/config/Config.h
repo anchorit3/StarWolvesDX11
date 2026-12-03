@@ -28,12 +28,20 @@ struct Config {
     float additiveHdrBoost = 2.50f;
     float exposure = 1.00f;
 
+    bool perPixelLighting = true;
+    float specularStrength = 0.45f;
+    float specularPower = 40.0f;
+    float rimStrength = 0.28f;
+    float rimPower = 3.50f;
+    float microBumpStrength = 0.30f;
+
     std::string dllDirectory;
 
     static Config& Get();
     void LoadFromDllModule(void* hModule);
     void SaveDisplaySettings() const;
     void SaveHDRSettings() const;
+    void SaveLightingSettings() const;
     std::string ResolvePath(const std::string& relativeOrAbsolute) const;
 
     static void ComputeResolutions(

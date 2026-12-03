@@ -56,7 +56,7 @@ cbuffer CBTransform : register(b0)
     uint   SpecularEnable;
     uint   FogEnableVS;
     uint   FogModeVS;
-    uint   PadVS;
+    uint   PerPixelLighting;
 };
 
 cbuffer CBLighting : register(b1)
@@ -100,7 +100,14 @@ cbuffer CBPixel : register(b2)
     uint   OverrideFlags;  // bit0=disableFog, bit1=disableAlphaTest
 
     float  HdrOutputGain;
-    float3 PadPS;
+    uint   PerPixelFlags;     // bit0=perPixelLighting, bit1=enhancedMaterials (non-additive 3D)
+    float  SpecStrength;
+    float  SpecPower;
+
+    float  RimStrength;
+    float  RimPower;
+    float  BumpStrength;
+    float  PadLighting;
 };
 
 struct VSInput
@@ -115,13 +122,55 @@ struct VSInput
 
 struct PSInput
 {
-    float4 Pos      : SV_POSITION;
-    float4 Diffuse  : COLOR0;
-    float4 Specular : COLOR1;
-    float4 Tex0     : TEXCOORD0;
-    float4 Tex1     : TEXCOORD1;
-    float  FogDepth : TEXCOORD2;
+    float4 Pos         : SV_POSITION;
+    float4 Diffuse     : COLOR0;
+    float4 Specular    : COLOR1;
+    float4 Tex0        : TEXCOORD0;
+    float4 Tex1        : TEXCOORD1;
+    float  FogDepth    : TEXCOORD2;
+    float3 WorldPos    : TEXCOORD3;
+    float3 WorldNormal : TEXCOORD4;
 };
+
+bool ComputeLightDirAndAtten(LightData L, float3 worldPos, out float3 lightDir, out float atten)
+{
+    lightDir = float3(0.0f, 1.0f, 0.0f);
+    atten = 1.0f;
+
+    if (L.Type == 3u) // Directional
+    {
+        float dLen = length(L.Direction.xyz);
+        lightDir = (dLen > 1e-6f) ? (-L.Direction.xyz / dLen) : float3(0.0f, 1.0f, 0.0f);
+        return true;
+    }
+
+    float3 toLight = L.Position.xyz - worldPos;
+    float dist = length(toLight);
+    if (dist > L.Range)
+        return false;
+
+    lightDir = (dist > 1e-6f) ? (toLight / dist) : float3(0.0f, 1.0f, 0.0f);
+    float denom = L.Atten0 + L.Atten1 * dist + L.Atten2 * dist * dist;
+    atten = (denom > 1e-6f) ? saturate(1.0f / denom) : 1.0f;
+
+    if (L.Type == 2u) // Spot
+    {
+        float3 spotDir = normalize(L.Direction.xyz);
+        float rho = dot(-lightDir, spotDir);
+        float cosPhi   = cos(L.Phi * 0.5f);
+        float cosTheta = cos(L.Theta * 0.5f);
+        if (rho <= cosPhi)
+        {
+            return false;
+        }
+        if (rho < cosTheta)
+        {
+            float t = (rho - cosPhi) / max(cosTheta - cosPhi, 1e-5f);
+            atten *= pow(saturate(t), max(L.Falloff, 0.001f));
+        }
+    }
+    return true;
+}
 
 float4 ComputeTexCoord(uint tci, uint ttff, row_major float4x4 texMat,
                        float2 uv0, float2 uv1, float3 posView, float3 normView)
@@ -194,9 +243,11 @@ PSInput VSMain(VSInput input)
         output.Pos      = float4(ndcX * w, ndcY * w, ndcZ * w, w);
         output.Diffuse  = baseDiffuse;
         output.Specular = baseSpecular;
-        output.Tex0     = float4(input.Tex0, 0.0f, 1.0f);
-        output.Tex1     = float4((NumTexCoords >= 2u) ? input.Tex1 : input.Tex0, 0.0f, 1.0f);
-        output.FogDepth = 0.0f;
+        output.Tex0        = float4(input.Tex0, 0.0f, 1.0f);
+        output.Tex1        = float4((NumTexCoords >= 2u) ? input.Tex1 : input.Tex0, 0.0f, 1.0f);
+        output.FogDepth    = 0.0f;
+        output.WorldPos    = float3(0.0f, 0.0f, 0.0f);
+        output.WorldNormal = float3(0.0f, 0.0f, 1.0f);
         return output;
     }
 
@@ -204,6 +255,7 @@ PSInput VSMain(VSInput input)
     float4 posView4  = mul(posWorld4, View);
     output.Pos       = mul(float4(input.Pos.xyz, 1.0f), WorldViewProj);
     output.FogDepth  = abs(posView4.z);
+    output.WorldPos  = posWorld4.xyz;
 
     float3 normWorld = float3(0.0f, 0.0f, 1.0f);
     if (HasNormal != 0u)
@@ -215,6 +267,8 @@ PSInput VSMain(VSInput input)
             normWorld /= nLen;
         }
     }
+    float3 normWorldUnit = (HasNormal != 0u && length(normWorld) > 1e-6f) ? normalize(normWorld) : float3(0.0f, 0.0f, 1.0f);
+    output.WorldNormal = normWorldUnit;
     float3 normView = mul(normWorld, (float3x3)View);
 
     if (LightingEnable != 0u)
@@ -223,67 +277,43 @@ PSInput VSMain(VSInput input)
         float4 matAmb  = MatAmbient;
         float4 matSpec = (ColorVertex != 0u && HasSpecular != 0u) ? baseSpecular : MatSpecular;
 
-        float3 diffAccum = GlobalAmbient.rgb * matAmb.rgb + MatEmissive.rgb;
-        float3 specAccum = float3(0.0f, 0.0f, 0.0f);
-        float3 n = (length(normWorld) > 1e-6f) ? normalize(normWorld) : float3(0.0f, 0.0f, 1.0f);
-        float3 viewDir = normalize(CameraPosWorld.xyz - posWorld4.xyz);
-
-        [unroll]
-        for (uint i = 0u; i < 8u; ++i)
+        if (PerPixelLighting != 0u && HasNormal != 0u)
         {
-            if ((ActiveLightMask & (1u << i)) == 0u)
-                continue;
+            output.Diffuse  = matDiff;
+            output.Specular = matSpec;
+        }
+        else
+        {
+            float3 diffAccum = GlobalAmbient.rgb * matAmb.rgb + MatEmissive.rgb;
+            float3 specAccum = float3(0.0f, 0.0f, 0.0f);
+            float3 viewDir = normalize(CameraPosWorld.xyz - posWorld4.xyz);
 
-            LightData L = Lights[i];
-            float3 lightDir = float3(0.0f, 0.0f, 1.0f);
-            float  atten    = 1.0f;
-
-            if (L.Type == 3u) // Directional
+            [unroll]
+            for (uint i = 0u; i < 8u; ++i)
             {
-                float dLen = length(L.Direction.xyz);
-                lightDir = (dLen > 1e-6f) ? (-L.Direction.xyz / dLen) : float3(0.0f, 1.0f, 0.0f);
-            }
-            else // Point or Spot
-            {
-                float3 toLight = L.Position.xyz - posWorld4.xyz;
-                float dist = length(toLight);
-                if (dist > L.Range)
+                if ((ActiveLightMask & (1u << i)) == 0u)
                     continue;
-                lightDir = (dist > 1e-6f) ? (toLight / dist) : float3(0.0f, 1.0f, 0.0f);
-                float denom = L.Atten0 + L.Atten1 * dist + L.Atten2 * dist * dist;
-                atten = (denom > 1e-6f) ? saturate(1.0f / denom) : 1.0f;
 
-                if (L.Type == 2u) // Spot
+                LightData L = Lights[i];
+                float3 lightDir;
+                float  atten;
+                if (!ComputeLightDirAndAtten(L, posWorld4.xyz, lightDir, atten))
+                    continue;
+
+                float ndotl = saturate(dot(normWorldUnit, lightDir));
+                diffAccum += atten * (L.Ambient.rgb * matAmb.rgb + ndotl * L.Diffuse.rgb * matDiff.rgb);
+
+                if (SpecularEnable != 0u && ndotl > 0.0f && MatEmissive.a > 0.0f)
                 {
-                    float3 spotDir = normalize(L.Direction.xyz);
-                    float rho = dot(-lightDir, spotDir);
-                    float cosPhi   = cos(L.Phi * 0.5f);
-                    float cosTheta = cos(L.Theta * 0.5f);
-                    if (rho <= cosPhi)
-                    {
-                        atten = 0.0f;
-                    }
-                    else if (rho < cosTheta)
-                    {
-                        float t = (rho - cosPhi) / max(cosTheta - cosPhi, 1e-5f);
-                        atten *= pow(saturate(t), max(L.Falloff, 0.001f));
-                    }
+                    float3 h = normalize(lightDir + viewDir);
+                    float specPow = pow(saturate(dot(normWorldUnit, h)), MatEmissive.a);
+                    specAccum += atten * specPow * L.Specular.rgb * matSpec.rgb;
                 }
             }
 
-            float ndotl = saturate(dot(n, lightDir));
-            diffAccum += atten * (L.Ambient.rgb * matAmb.rgb + ndotl * L.Diffuse.rgb * matDiff.rgb);
-
-            if (SpecularEnable != 0u && ndotl > 0.0f && MatEmissive.a > 0.0f)
-            {
-                float3 h = normalize(lightDir + viewDir);
-                float specPow = pow(saturate(dot(n, h)), MatEmissive.a);
-                specAccum += atten * specPow * L.Specular.rgb * matSpec.rgb;
-            }
+            output.Diffuse  = float4(saturate(diffAccum), saturate(matDiff.a));
+            output.Specular = float4(saturate(specAccum), 1.0f);
         }
-
-        output.Diffuse  = float4(saturate(diffAccum), saturate(matDiff.a));
-        output.Specular = float4(saturate(specAccum), 1.0f);
     }
     else
     {
@@ -375,41 +405,130 @@ bool PassesAlphaTest(float alpha, uint func, float refVal)
 
 float4 PSMain(PSInput input) : SV_TARGET
 {
-    float4 current = input.Diffuse;
-    float4 tempCol = float4(0.0f, 0.0f, 0.0f, 0.0f);
-
     float4 texSample0 = (HasTexture0 != 0u) ? Tex0.Sample(Samp0, input.Tex0.xy) : float4(1.0f, 1.0f, 1.0f, 1.0f);
     float4 texSample1 = (HasTexture1 != 0u) ? Tex1.Sample(Samp1, input.Tex1.xy) : float4(1.0f, 1.0f, 1.0f, 1.0f);
+
+    float4 effDiffuse    = input.Diffuse;
+    float4 effSpecular   = input.Specular;
+    float3 extraLighting = float3(0.0f, 0.0f, 0.0f);
+
+    if ((PerPixelFlags & 1u) != 0u)
+    {
+        float3 N = (length(input.WorldNormal) > 1e-6f) ? normalize(input.WorldNormal) : float3(0.0f, 0.0f, 1.0f);
+        float3 V = normalize(CameraPosWorld.xyz - input.WorldPos);
+        float  texLum = dot(texSample0.rgb, float3(0.299f, 0.587f, 0.114f));
+
+        // Screen-space surface gradient procedural micro-bump (uniform branch -> safe for ddx/ddy)
+        if ((PerPixelFlags & 2u) != 0u && HasTexture0 != 0u && BumpStrength > 0.001f)
+        {
+            float3 dPosX = ddx(input.WorldPos);
+            float3 dPosY = ddy(input.WorldPos);
+            float  dLumX = ddx(texLum);
+            float  dLumY = ddy(texLum);
+            float3 r1 = cross(dPosY, N);
+            float3 r2 = cross(N, dPosX);
+            float  det = dot(dPosX, r1);
+            float  absDet = abs(det);
+            if (absDet > 1e-10f)
+            {
+                float3 surfGrad = sign(det) * (dLumX * r1 + dLumY * r2);
+                float3 perturb = surfGrad * (BumpStrength / max(sqrt(absDet), 1e-5f));
+                float  pLen = length(perturb);
+                if (pLen > 0.65f)
+                    perturb *= (0.65f / pLen);
+                N = normalize(N - perturb);
+            }
+        }
+
+        float3 diffAccum    = GlobalAmbient.rgb * MatAmbient.rgb + MatEmissive.rgb;
+        float3 specAccum    = float3(0.0f, 0.0f, 0.0f);
+        float3 remasterSpec = float3(0.0f, 0.0f, 0.0f);
+        float3 rimAccum     = float3(0.0f, 0.0f, 0.0f);
+
+        float  NdotV    = saturate(dot(N, V));
+        float  specMask = (HasTexture0 != 0u) ? lerp(0.35f, 1.0f, smoothstep(0.08f, 0.75f, texLum)) : 0.75f;
+        float3 specTint = (HasTexture0 != 0u) ? lerp(float3(1.0f, 1.0f, 1.0f), texSample0.rgb, 0.45f) : float3(1.0f, 1.0f, 1.0f);
+        float3 rimTint  = (HasTexture0 != 0u) ? lerp(float3(1.0f, 1.0f, 1.0f), texSample0.rgb, 0.35f) : float3(1.0f, 1.0f, 1.0f);
+
+        [unroll]
+        for (uint i = 0u; i < 8u; ++i)
+        {
+            if ((ActiveLightMask & (1u << i)) == 0u)
+                continue;
+
+            LightData L = Lights[i];
+            float3 lightDir;
+            float  atten;
+            if (!ComputeLightDirAndAtten(L, input.WorldPos, lightDir, atten))
+                continue;
+
+            float ndotl = saturate(dot(N, lightDir));
+            diffAccum += atten * (L.Ambient.rgb * MatAmbient.rgb + ndotl * L.Diffuse.rgb * input.Diffuse.rgb);
+
+            if (SpecularEnablePS != 0u && ndotl > 0.0f && MatEmissive.a > 0.0f)
+            {
+                float3 h = normalize(lightDir + V);
+                float specPow = pow(saturate(dot(N, h)), MatEmissive.a);
+                specAccum += atten * specPow * L.Specular.rgb * input.Specular.rgb;
+            }
+
+            if ((PerPixelFlags & 2u) != 0u)
+            {
+                if (SpecStrength > 0.001f && ndotl > 0.0f)
+                {
+                    float3 H = normalize(lightDir + V);
+                    float NdotH = saturate(dot(N, H));
+                    float VdotH = saturate(dot(V, H));
+                    float fresnelSpec = 0.06f + 0.94f * pow(1.0f - VdotH, 5.0f);
+                    float specTerm = pow(NdotH, max(SpecPower, 2.0f)) * fresnelSpec * ndotl;
+                    remasterSpec += atten * specTerm * L.Diffuse.rgb * specTint * specMask * SpecStrength;
+                }
+                if (RimStrength > 0.001f)
+                {
+                    float rim = pow(1.0f - NdotV, max(RimPower, 1.0f));
+                    float wrapLight = saturate(dot(N, lightDir) * 0.65f + 0.35f);
+                    rimAccum += atten * rim * wrapLight * L.Diffuse.rgb * RimStrength;
+                }
+            }
+        }
+
+        effDiffuse    = float4(saturate(diffAccum), saturate(input.Diffuse.a));
+        effSpecular   = float4(saturate(specAccum), 1.0f);
+        extraLighting = remasterSpec + rimAccum * rimTint;
+    }
+
+    float4 current = effDiffuse;
+    float4 tempCol = float4(0.0f, 0.0f, 0.0f, 0.0f);
 
     // Stage 0
     if (TSSColorOp.x != 1u) // D3DTOP_DISABLE = 1
     {
-        float4 c1 = ResolveArg(TSSColorArg1.x, current, input.Diffuse, input.Specular, texSample0, tempCol);
-        float4 c2 = ResolveArg(TSSColorArg2.x, current, input.Diffuse, input.Specular, texSample0, tempCol);
-        float3 resRGB = EvalColorOp(TSSColorOp.x, c1, c2, current, input.Diffuse, texSample0);
+        float4 c1 = ResolveArg(TSSColorArg1.x, current, effDiffuse, effSpecular, texSample0, tempCol);
+        float4 c2 = ResolveArg(TSSColorArg2.x, current, effDiffuse, effSpecular, texSample0, tempCol);
+        float3 resRGB = EvalColorOp(TSSColorOp.x, c1, c2, current, effDiffuse, texSample0);
 
         float resA = current.a;
         if (TSSAlphaOp.x != 1u)
         {
-            float4 a1 = ResolveArg(TSSAlphaArg1.x, current, input.Diffuse, input.Specular, texSample0, tempCol);
-            float4 a2 = ResolveArg(TSSAlphaArg2.x, current, input.Diffuse, input.Specular, texSample0, tempCol);
-            resA = EvalAlphaOp(TSSAlphaOp.x, a1, a2, current, input.Diffuse, texSample0);
+            float4 a1 = ResolveArg(TSSAlphaArg1.x, current, effDiffuse, effSpecular, texSample0, tempCol);
+            float4 a2 = ResolveArg(TSSAlphaArg2.x, current, effDiffuse, effSpecular, texSample0, tempCol);
+            resA = EvalAlphaOp(TSSAlphaOp.x, a1, a2, current, effDiffuse, texSample0);
         }
         current = float4(resRGB, resA);
 
         // Stage 1 (only runs if stage 0 is enabled)
         if (TSSColorOp.y != 1u)
         {
-            float4 c1_1 = ResolveArg(TSSColorArg1.y, current, input.Diffuse, input.Specular, texSample1, tempCol);
-            float4 c2_1 = ResolveArg(TSSColorArg2.y, current, input.Diffuse, input.Specular, texSample1, tempCol);
-            float3 resRGB1 = EvalColorOp(TSSColorOp.y, c1_1, c2_1, current, input.Diffuse, texSample1);
+            float4 c1_1 = ResolveArg(TSSColorArg1.y, current, effDiffuse, effSpecular, texSample1, tempCol);
+            float4 c2_1 = ResolveArg(TSSColorArg2.y, current, effDiffuse, effSpecular, texSample1, tempCol);
+            float3 resRGB1 = EvalColorOp(TSSColorOp.y, c1_1, c2_1, current, effDiffuse, texSample1);
 
             float resA1 = current.a;
             if (TSSAlphaOp.y != 1u)
             {
-                float4 a1_1 = ResolveArg(TSSAlphaArg1.y, current, input.Diffuse, input.Specular, texSample1, tempCol);
-                float4 a2_1 = ResolveArg(TSSAlphaArg2.y, current, input.Diffuse, input.Specular, texSample1, tempCol);
-                resA1 = EvalAlphaOp(TSSAlphaOp.y, a1_1, a2_1, current, input.Diffuse, texSample1);
+                float4 a1_1 = ResolveArg(TSSAlphaArg1.y, current, effDiffuse, effSpecular, texSample1, tempCol);
+                float4 a2_1 = ResolveArg(TSSAlphaArg2.y, current, effDiffuse, effSpecular, texSample1, tempCol);
+                resA1 = EvalAlphaOp(TSSAlphaOp.y, a1_1, a2_1, current, effDiffuse, texSample1);
             }
             current = float4(resRGB1, resA1);
         }
@@ -417,7 +536,7 @@ float4 PSMain(PSInput input) : SV_TARGET
 
     if (SpecularEnablePS != 0u)
     {
-        current.rgb = saturate(current.rgb + input.Specular.rgb);
+        current.rgb = saturate(current.rgb + effSpecular.rgb);
     }
 
     if (AlphaTestEnable != 0u && (OverrideFlags & 2u) == 0u)
@@ -427,6 +546,8 @@ float4 PSMain(PSInput input) : SV_TARGET
             clip(-1.0f);
         }
     }
+
+    current.rgb += extraLighting;
 
     if (FogEnablePS != 0u && (OverrideFlags & 1u) == 0u && FogModePS != 0u)
     {

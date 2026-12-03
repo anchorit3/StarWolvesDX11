@@ -51,7 +51,7 @@ struct alignas(16) HLSLTransformCB {
     uint32_t SpecularEnable;
     uint32_t FogEnableVS;
     uint32_t FogModeVS;
-    uint32_t PadVS;
+    uint32_t PerPixelLighting;
 };
 
 struct alignas(16) HLSLLightData {
@@ -111,7 +111,14 @@ struct alignas(16) HLSLPixelCB {
     uint32_t OverrideFlags;
 
     float HdrOutputGain;
-    float PadPS[3];
+    uint32_t PerPixelFlags;
+    float SpecStrength;
+    float SpecPower;
+
+    float RimStrength;
+    float RimPower;
+    float BumpStrength;
+    float PadLighting;
 };
 
 static_assert(sizeof(HLSLTransformCB) % 16 == 0);
@@ -694,6 +701,11 @@ bool DX11Pipeline::BindStateAndConstants(const FFPState& state, const DebugOverr
 
     const bool isRHW = (state.fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW;
     const uint32_t texCount = (state.fvf & D3DFVF_TEXCOUNT_MASK) >> D3DFVF_TEXCOUNT_SHIFT;
+    const bool hasNormal = (state.fvf & D3DFVF_NORMAL) != 0;
+    const bool litEnabled = state.lightingEnable && !overrides.disableLighting && !isRHW;
+    const bool usePerPixel = overrides.perPixelLighting && litEnabled && hasNormal && (state.renderPass == RenderPass::Scene3D);
+    const bool isAdditive = state.alphaBlendEnable && (state.destBlend == D3DBLEND_ONE);
+    const bool enhancedMats = usePerPixel && !isAdditive;
 
     // Upload CBTransform
     {
@@ -719,12 +731,12 @@ bool DX11Pipeline::BindStateAndConstants(const FFPState& state, const DebugOverr
             cb->ViewportOrigin[3] = physVp.MaxDepth;
 
             cb->IsXYZRHW = isRHW ? 1u : 0u;
-            cb->HasNormal = (state.fvf & D3DFVF_NORMAL) ? 1u : 0u;
+            cb->HasNormal = hasNormal ? 1u : 0u;
             cb->HasDiffuse = (state.fvf & D3DFVF_DIFFUSE) ? 1u : 0u;
             cb->HasSpecular = (state.fvf & D3DFVF_SPECULAR) ? 1u : 0u;
 
             cb->NumTexCoords = texCount;
-            cb->LightingEnable = (state.lightingEnable && !overrides.disableLighting && !isRHW) ? 1u : 0u;
+            cb->LightingEnable = litEnabled ? 1u : 0u;
             cb->ColorVertex = state.colorVertex ? 1u : 0u;
             cb->NormalizeNormals = state.normalizeNormals ? 1u : 0u;
 
@@ -736,7 +748,7 @@ bool DX11Pipeline::BindStateAndConstants(const FFPState& state, const DebugOverr
             cb->SpecularEnable = state.specularEnable ? 1u : 0u;
             cb->FogEnableVS = (state.fogEnable && !isRHW && !overrides.disableFog) ? 1u : 0u;
             cb->FogModeVS = state.fogMode;
-            cb->PadVS = 0;
+            cb->PerPixelLighting = usePerPixel ? 1u : 0u;
             m_ctx->Unmap(m_cbTransform.Get(), 0);
         }
     }
@@ -815,16 +827,22 @@ bool DX11Pipeline::BindStateAndConstants(const FFPState& state, const DebugOverr
             cb->FogEnd = state.fogEnd;
             cb->FogDensity = state.fogDensity;
             cb->OverrideFlags = (overrides.disableFog ? 1u : 0u) | (overrides.disableAlphaTest ? 2u : 0u);
-            const bool isAdditive = state.alphaBlendEnable && (state.destBlend == D3DBLEND_ONE);
             cb->HdrOutputGain = (overrides.hdrBloomEnabled && isAdditive) ? overrides.additiveHdrBoost : 1.0f;
+            cb->PerPixelFlags = (usePerPixel ? 1u : 0u) | (enhancedMats ? 2u : 0u);
+            cb->SpecStrength = overrides.specularStrength;
+            cb->SpecPower = overrides.specularPower;
+            cb->RimStrength = overrides.rimStrength;
+            cb->RimPower = overrides.rimPower;
+            cb->BumpStrength = overrides.microBumpStrength;
+            cb->PadLighting = 0.0f;
             m_ctx->Unmap(m_cbPixel.Get(), 0);
         }
     }
 
     ID3D11Buffer* vsCBs[2] = {m_cbTransform.Get(), m_cbLighting.Get()};
     m_ctx->VSSetConstantBuffers(0, 2, vsCBs);
-    ID3D11Buffer* psCB = m_cbPixel.Get();
-    m_ctx->PSSetConstantBuffers(2, 1, &psCB);
+    ID3D11Buffer* psCBs[2] = {m_cbLighting.Get(), m_cbPixel.Get()};
+    m_ctx->PSSetConstantBuffers(1, 2, psCBs);
 
     (void)strideOverride;
     return true;

@@ -369,6 +369,43 @@ void DebugOverlay::Render() {
             ImGui::TextUnformatted("Saved!");
         }
 
+        ImGui::SeparatorText("Lighting & Materials (Per-Pixel)");
+        bool lightChanged = false;
+        lightChanged |= ImGui::Checkbox("Per-Pixel Lighting & Remaster Materials", &ov.perPixelLighting);
+        lightChanged |= ImGui::SliderFloat("Metallic Specular", &ov.specularStrength, 0.0f, 2.0f, "%.2f");
+        lightChanged |= ImGui::SliderFloat("Specular Sharpness", &ov.specularPower, 8.0f, 128.0f, "%.0f");
+        lightChanged |= ImGui::SliderFloat("Fresnel Rim-Light", &ov.rimStrength, 0.0f, 1.5f, "%.2f");
+        lightChanged |= ImGui::SliderFloat("Rim Falloff", &ov.rimPower, 1.5f, 8.0f, "%.1f");
+        lightChanged |= ImGui::SliderFloat("Hull Micro-Bump", &ov.microBumpStrength, 0.0f, 1.5f, "%.2f");
+        if (lightChanged) {
+            m_lightingSavedNotice = false;
+        }
+        if (ImGui::Button("Reset Lighting")) {
+            ov.perPixelLighting  = true;
+            ov.specularStrength  = 0.45f;
+            ov.specularPower     = 40.0f;
+            ov.rimStrength       = 0.28f;
+            ov.rimPower          = 3.50f;
+            ov.microBumpStrength = 0.30f;
+            m_lightingSavedNotice = false;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Save Lighting to sw_dx11.ini")) {
+            auto& cfg = Config::Get();
+            cfg.perPixelLighting  = ov.perPixelLighting;
+            cfg.specularStrength  = ov.specularStrength;
+            cfg.specularPower     = ov.specularPower;
+            cfg.rimStrength       = ov.rimStrength;
+            cfg.rimPower          = ov.rimPower;
+            cfg.microBumpStrength = ov.microBumpStrength;
+            cfg.SaveLightingSettings();
+            m_lightingSavedNotice = true;
+        }
+        if (m_lightingSavedNotice) {
+            ImGui::SameLine();
+            ImGui::TextUnformatted("Saved!");
+        }
+
         if (ImGui::CollapsingHeader("Texture Inspector")) {
             ImGui::InputText("Filter", m_texFilter, sizeof(m_texFilter));
             auto texList = m_backend->GetTextureList();

@@ -68,6 +68,23 @@ void Config::LoadFromDllModule(void* hModule) {
 
     GetPrivateProfileStringA("HDR", "Exposure", "1.00", floatBuf, sizeof(floatBuf), iniPath.c_str());
     exposure = std::strtof(floatBuf, nullptr);
+
+    perPixelLighting = GetPrivateProfileIntA("Lighting", "PerPixelLighting", 1, iniPath.c_str()) != 0;
+
+    GetPrivateProfileStringA("Lighting", "SpecularStrength", "0.45", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    specularStrength = std::strtof(floatBuf, nullptr);
+
+    GetPrivateProfileStringA("Lighting", "SpecularPower", "40.0", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    specularPower = std::strtof(floatBuf, nullptr);
+
+    GetPrivateProfileStringA("Lighting", "RimStrength", "0.28", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    rimStrength = std::strtof(floatBuf, nullptr);
+
+    GetPrivateProfileStringA("Lighting", "RimPower", "3.50", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    rimPower = std::strtof(floatBuf, nullptr);
+
+    GetPrivateProfileStringA("Lighting", "MicroBumpStrength", "0.30", floatBuf, sizeof(floatBuf), iniPath.c_str());
+    microBumpStrength = std::strtof(floatBuf, nullptr);
 }
 
 void Config::SaveHDRSettings() const {
@@ -93,6 +110,28 @@ void Config::SaveHDRSettings() const {
 
     std::snprintf(buf, sizeof(buf), "%.2f", exposure);
     WritePrivateProfileStringA("HDR", "Exposure", buf, iniPath.c_str());
+}
+
+void Config::SaveLightingSettings() const {
+    const std::string iniPath = dllDirectory + "sw_dx11.ini";
+    char buf[64] = {};
+
+    WritePrivateProfileStringA("Lighting", "PerPixelLighting", perPixelLighting ? "1" : "0", iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.2f", specularStrength);
+    WritePrivateProfileStringA("Lighting", "SpecularStrength", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.1f", specularPower);
+    WritePrivateProfileStringA("Lighting", "SpecularPower", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.2f", rimStrength);
+    WritePrivateProfileStringA("Lighting", "RimStrength", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.2f", rimPower);
+    WritePrivateProfileStringA("Lighting", "RimPower", buf, iniPath.c_str());
+
+    std::snprintf(buf, sizeof(buf), "%.2f", microBumpStrength);
+    WritePrivateProfileStringA("Lighting", "MicroBumpStrength", buf, iniPath.c_str());
 }
 
 void Config::SaveDisplaySettings() const {
