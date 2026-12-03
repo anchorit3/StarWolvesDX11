@@ -1,32 +1,56 @@
-# StarWolvesDX11
+# StarWolvesDX11 (DX12 + Hardware DXR 1.1)
 
-32-bit (`Win32`/`x86`) hybrid DirectX 9 to DirectX 11 proxy renderer (`d3d9.dll`) for **Star Wolves (2004)**, built on top of a thin RHI (`IRenderBackend`) designed for future DirectX 12 + DXR ray tracing support.
+A dual-architecture **DirectX 9 -> DirectX 12 + Hardware DXR 1.1** (with 32-bit DX12 and DX11 fallbacks) proxy renderer (`d3d9.dll` + 64-bit out-of-process `sw_dx12_host64.exe` bridge) for **Star Wolves (2004)**.
+
+Because 32-bit x86 GPU drivers intentionally disable hardware DirectX Raytracing (`RaytracingTier = 0`), StarWolvesDX11 includes an out-of-process **64-bit DX12/DXR host (`dx12_host64\sw_dx12_host64.exe`)** communicating over 64 MB shared memory IPC + GPU Shared NT handles while keeping `StarWolves.exe`'s native window, Steam Overlay, Alt+Tab, and Dear ImGui (`F11`) overlay intact.
 
 ## Features
 
-- **Faithful Direct3D 11 Fixed-Function Replacement** ([shaders/ffp_uber.hlsl](shaders/ffp_uber.hlsl)):
-  - Full 3D & `XYZRHW` screen-space rendering, up to 8 lights, 2 texture stages (including `MODULATEALPHA_ADDCOLOR`, `MODULATECOLOR_ADDALPHA`, `BLENDFACTORALPHA`, `BLENDTEXTUREALPHAPM`), texgen (`CAMERASPACEREFLECTIONVECTOR`, `SPHEREMAP`), alpha testing, and fog.
-  - Preserves the game's original x87 FPU control word (`_PC_53`) across DX11 init, device creation, reset, and present so 64-bit ODE physics does not break with `1.#QNAN0`.
-- **HDR Rendering, Mip-Chain Bloom & Tone Mapping** ([shaders/post_hdr_bloom.hlsl](shaders/post_hdr_bloom.hlsl)):
-  - Offscreen `RGBA16F` scene buffer + 5-level `R11G11B10F` Karis-filtered Bloom chain.
-  - Smart additive HDR boost (`AdditiveHDRBoost`) so lasers, engine thrusters, explosions, and flares glow naturally in HDR.
-  - Selectable ACES Filmic, Reinhard Luminance, or Neutral tone mapping with live sliders & INI persistence under **F11**.
+- **Triple Backend with Automatic Fallback (`DX12_64` -> `DX12` -> `DX11`)**:
+  - `DX12_64` *(default)*: 64-bit out-of-process DX12 renderer unlocking **hardware DXR Tier 1.1** (`RayQuery` SM 6.5 DXIL) via `dx12_host64\sw_dx12_host64.exe`.
+  - `DX12`: In-process 32-bit DirectX 12 renderer (`dxcompiler.dll` SM 6.5 DXIL with D3DCompile SM 5.0 fallback).
+  - `DX11`: DirectX 11 proxy renderer built on the shared `IRenderBackend` RHI.
+- **Hardware DXR Tier 1.1 Inline Ray Tracing** ([shaders/ffp_uber.hlsl](shaders/ffp_uber.hlsl)):
+  - Same-frame GPU BLAS cache (persistent for static meshes + transient arena for dynamic geometry) and single-frame TLAS construction (with deferred same-frame draw replay and automatic mid-frame buffer slicing).
+  - **RT Shadows**: Soft multi-sample hardware-traced shadows with IGN dithering.
+  - **RTAO (Ray-Traced Ambient Occlusion)**: Cosine-weighted hemisphere AO in ship hull crevices and joints.
+  - **RT Hull Reflections**: Hardware-traced Fresnel reflections between ships, structures, and space light glints.
+  - **RT Dynamic Lights**: Up to 16 clustered, shadow-casting dynamic point lights automatically extracted from physical emitters (lasers, plasma bolts, engine thrusters, explosions, shields), with 3D tactical selection rings (`ship_selection.dds`, waypoints, order lines) cleanly excluded.
+  - **RT Debug View**: Live inspection modes (`Shadows Only`, `RTAO Only`, `RT Reflections Only`, `RT Dynamic Lights Only`) in **F11**.
+- **Per-Pixel Lighting & Material Remaster** ([shaders/ffp_uber.hlsl](shaders/ffp_uber.hlsl)):
+  - Per-pixel Blinn-Phong lighting (up to 8 D3D9 lights), Fresnel metallic specular, wrap Fresnel rim-lighting, and screen-space surface-gradient procedural micro-bump mapping.
+- **RGBA16F HDR, Bloom, Tone Mapping & Hardware MSAA** ([shaders/post_hdr_bloom.hlsl](shaders/post_hdr_bloom.hlsl)):
+  - Offscreen `RGBA16F` scene buffer with configurable hardware **MSAA** (`1x`, `2x`, `4x`, `8x`) toggled live in **F11**.
+  - 5-level `R11G11B10F` Karis-filtered Bloom chain + `AdditiveHDRBoost` gated to physical 3D effects (lasers/engines/explosions) so tactical rings and HUD lines stay crisp.
+  - Selectable **ACES Filmic**, **Reinhard Luminance**, or **Neutral** tone mapping with INI persistence.
 - **Native 4K Borderless Fullscreen & Independent UI Scaling**:
   - `Per-Monitor DPI Aware v2` + DXGI Flip Model (`DXGI_SWAP_EFFECT_FLIP_DISCARD`, tearing support).
   - Decouples physical 3D rendering resolution (`3840x2160` on 4K displays, or custom `RenderWidth`/`RenderHeight`) from the virtual UI/mouse coordinate space (`UIScale=0.0` auto-calculates `physH / 1080.0`, i.e., `2.0x` -> `1920x1080` virtual at 4K).
-  - Scales `D3D11_VIEWPORT` and scissor rects cleanly so 3D scenes, hangar 3D ship previews, 3D-to-2D tactical ship brackets, menus, fonts, and DirectInput8 cursor clamping remain aligned.
-  - Unlocks all 32-bit monitor resolutions (`>= 1024x720`) directly in the game's native **Options** menu (`0x00508417`) and syncs changes (`0x00406AD0`) with `sw_dx11.ini`.
-  - Converts `DISCL_EXCLUSIVE` to `DISCL_NONEXCLUSIVE` in Borderless mode (`0x00423260`) for smooth Alt+Tab.
+  - Unlocks all 32-bit monitor resolutions (`>= 1024x720`) directly in the game's native **Options** menu (`0x00508417`) and syncs changes live (`0x00406AD0`) with `sw_dx11.ini`.
+  - Converts `DISCL_EXCLUSIVE` to `DISCL_NONEXCLUSIVE` in Borderless mode (`0x00423260`) for smooth Alt+Tab, and preserves the game's x87 FPU control word (`_PC_53`) across all backend/Present boundaries so 64-bit ODE physics never breaks with `1.#QNAN0`.
 - **Built-in Engine Bugfix (`Layer 0x17`)**:
-  - Hooks `StarWolves.exe` Layer `0x17` constructor (`0x00428290`) to initialize the uninitialized `m_bUpdate` flag (`+0x1C`), permanently fixing the classic Windows 10/11 bug where lasers/projectiles freeze mid-air and enemies become invulnerable without requiring Windows XP/98 compatibility mode.
+  - Hooks `StarWolves.exe` Layer `0x17` constructor (`0x00428290`) to initialize the uninitialized `m_bUpdate` flag (`+0x1C`), permanently fixing the Windows 10/11 bug where lasers/projectiles freeze mid-air and enemies become invulnerable without compatibility mode.
 - **Dear ImGui Debug Overlay (`F11`)**:
-  - Press **F11** to toggle pass stats, FPS, render toggles (wireframe, VSync, lighting, fog, alpha test, anisotropy), UI scale presets, texture VFS inspector, and recent logs.
-  - Hold **Shift** while the overlay is open to interact with ImGui via the DirectInput8 `Input::Poll` hook (`0x00423EF0`); click-through when Shift is not held.
+  - Press **F11** to toggle live stats (backend, DXR 1.1 BLAS/TLAS/DynLights counters, FPS, pass breakdown), Backend/UI Scale/MSAA selectors, HDR/Bloom/Lighting/RT sliders, texture VFS inspector, and logs.
+  - Hold **Shift** while the overlay is open to interact with ImGui; click-through when Shift is not held.
+
+## Installation (From GitHub Release ZIP)
+
+1. Open your **Star Wolves** installation directory (where `StarWolves.exe` lives).
+2. Back up or remove any older wrapper DLLs if present (such as Steam/GOG bundled DXVK `d3d9.dll` and especially `dxgi.dll` — leaving an old `dxgi.dll` proxy in the game folder breaks DX12 initialization).
+3. Extract the contents of `StarWolvesDX12_DXR_<version>.zip` directly into the **Star Wolves** root directory so you have:
+   - `d3d9.dll`
+   - `dxcompiler.dll` & `dxil.dll`
+   - `sw_dx11.ini`
+   - `shaders\ffp_uber.hlsl` & `shaders\post_hdr_bloom.hlsl`
+   - `dx12_host64\sw_dx12_host64.exe`, `dx12_host64\dxcompiler.dll`, `dx12_host64\dxil.dll`
+4. Launch `StarWolves.exe` normally (no Windows XP compatibility mode needed) and press **F11** (+ hold **Shift**) to configure or verify `Backend: Direct3D 12 x64 Bridge (DXR 1.1)`.
 
 ## Configuration (`sw_dx11.ini`)
 
 ```ini
 [General]
+Backend=DX12_64
 BorderlessWindowed=1
 RenderWidth=0
 RenderHeight=0
@@ -37,33 +61,73 @@ EnableHooks=1
 EnableOverlay=1
 LogLevel=1
 ForceAnisotropy=16
+MSAA=4
 ShaderPath=shaders\ffp_uber.hlsl
+PostShaderPath=shaders\post_hdr_bloom.hlsl
+
+[HDR]
+EnableHDRBloom=1
+ToneMapMode=0
+BloomIntensity=0.45
+BloomThreshold=0.85
+BloomKnee=0.50
+AdditiveHDRBoost=2.50
+Exposure=1.00
+
+[Lighting]
+PerPixelLighting=1
+SpecularStrength=0.45
+SpecularPower=40.0
+RimStrength=0.28
+RimPower=3.50
+MicroBumpStrength=0.30
+
+[RayTracing]
+EnableRT=1
+RTShadows=1
+RTAO=1
+RTReflections=1
+RTDynamicLights=1
+RTShadowSamples=2
+RTAOSamples=2
+RTShadowStrength=0.85
+RTShadowSoftness=0.025
+RTAOStrength=0.65
+RTAORadius=15.0
+RTReflectionStrength=0.55
+RTDynLightStrength=1.00
 ```
 
+- `Backend`: `DX12_64` (64-bit DX12+DXR bridge), `DX12` (32-bit DX12), or `DX11`.
 - `RenderWidth` / `RenderHeight`: `0` uses the monitor's native resolution in Borderless mode.
 - `UIScale`: `0.0` = Auto (`physH / 1080.0` when height > 1080), or set a manual multiplier (`1.0`, `1.5`, `2.0`, `2.5`, `3.0`).
 - `OverlayScale`: `0.0` = Auto-scales the **F11** ImGui overlay to display height.
 
-## Building & Deploying
+## Building, Deploying & Packaging from Source
 
 ### Requirements
-- Visual Studio 2022 or newer (C++ Desktop / Win32 x86 toolset, auto-detected via `vswhere.exe`)
-- Windows SDK (`10.0`+)
-- CMake 3.20+ and Git (dependencies `Dear ImGui v1.91.8` and `MinHook v1.3.3` are fetched automatically via `FetchContent`)
+- Visual Studio 2022 or newer (C++ Desktop with both Win32 x86 and x64 toolsets, auto-detected via `vswhere.exe`)
+- Windows SDK (`10.0`+, including `dxcompiler.dll` / `dxil.dll` for SM 6.5 DXIL + DXR)
+- CMake 3.20+ and Git (`Dear ImGui v1.91.8` and `MinHook v1.3.3` are fetched automatically via `FetchContent`)
 
 ### Commands
-1. Build 32-bit `d3d9.dll`:
+1. Build both 32-bit `d3d9.dll` and 64-bit `sw_dx12_host64.exe`:
    ```bat
    scripts\build.bat
    ```
-   Output: `build\d3d9.dll`
-2. Deploy to Star Wolves directory (auto-detects Steam/GOG install; if not found, creates `game_path.txt` where you can paste your path — or copy `game_path.example.txt` to `game_path.txt`, pass a path argument, or set `STARWOLVES_DIR`. Backs up any existing `d3d9.dll`/`dxgi.dll` to `backup_dxvk\`):
+   Outputs: `build\d3d9.dll` and `build64\sw_dx12_host64.exe`.
+2. Deploy directly to your local Star Wolves directory (auto-detects Steam/GOG install; falls back to `game_path.txt`, a path argument, or `STARWOLVES_DIR`, backing up existing `d3d9.dll`/`dxgi.dll` to `backup_dxvk\`):
    ```bat
    scripts\deploy.bat
    REM or specify path manually:
    scripts\deploy.bat "C:\Games\Star Wolves"
    ```
-3. Restore original backed-up DXVK files:
+3. Build a clean GitHub Release `.zip` package into `dist\`:
+   ```bat
+   scripts\package_release.bat v1.0.0
+   ```
+   Output: `dist\StarWolvesDX12_DXR_v1.0.0.zip` (plus SHA-256 checksum).
+4. Restore original backed-up DXVK files:
    ```bat
    scripts\restore_dxvk.bat
    ```

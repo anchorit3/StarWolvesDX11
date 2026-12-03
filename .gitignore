@@ -7,4 +7,5 @@ build64/
 *.lib
 .vs/
 out/
+dist/
 game_path.txt
