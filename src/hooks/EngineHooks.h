@@ -8,6 +8,7 @@ namespace sw {
 class EngineHooks {
 public:
     static bool Install();
+    static void EnsureInstalledDeferred();
     static void Uninstall();
 
     static bool IsInstalled();

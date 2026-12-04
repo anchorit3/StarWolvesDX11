@@ -65,6 +65,15 @@ bool DebugOverlay::HandleDirectInputMouse(float virtX, float virtY,
     return self->m_wantCaptureMouse;
 }
 
+bool DebugOverlay::ShouldSwallowMouseInput() {
+    DebugOverlay* self = g_overlayInstance;
+    if (!self || !self->m_initialized || !self->m_visible) {
+        return false;
+    }
+    const bool shiftHeld = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+    return shiftHeld && self->m_wantCaptureMouse;
+}
+
 LRESULT CALLBACK DebugOverlay::WndProcHook(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     DebugOverlay* self = g_overlayInstance;
     if (!self) {
@@ -90,6 +99,15 @@ LRESULT CALLBACK DebugOverlay::WndProcHook(HWND hwnd, UINT msg, WPARAM wParam, L
     }
 
     const bool isMouseMsg = (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST);
+    if (msg == WM_MOUSEWHEEL && self->m_visible && !self->m_hasDirectInputMouse) {
+        const bool shiftHeld = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+        if (shiftHeld) {
+            self->m_win32WheelAccum += static_cast<float>(static_cast<SHORT>(HIWORD(wParam))) / 120.0f;
+            if (self->m_wantCaptureMouse) {
+                return 0;
+            }
+        }
+    }
     if (self->m_visible && ImGui::GetCurrentContext() && !isMouseMsg) {
         if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam)) {
             return TRUE;
@@ -207,12 +225,32 @@ void DebugOverlay::Render() {
             m_diWheelAccum = 0.0f;
         }
         io.MouseDrawCursor = true;
+    } else if (shiftHeld && m_hwnd) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        ScreenToClient(m_hwnd, &pt);
+        RECT rc{};
+        GetClientRect(m_hwnd, &rc);
+        const float cw = static_cast<float>(std::max<LONG>(1, rc.right - rc.left));
+        const float ch = static_cast<float>(std::max<LONG>(1, rc.bottom - rc.top));
+        const float sx = (stats.width > 0) ? (static_cast<float>(stats.width) / cw) : 1.0f;
+        const float sy = (stats.height > 0) ? (static_cast<float>(stats.height) / ch) : 1.0f;
+        io.AddMousePosEvent(static_cast<float>(pt.x) * sx, static_cast<float>(pt.y) * sy);
+        io.AddMouseButtonEvent(0, (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0);
+        io.AddMouseButtonEvent(1, (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0);
+        io.AddMouseButtonEvent(2, (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0);
+        if (std::fabs(m_win32WheelAccum) > 1e-4f) {
+            io.AddMouseWheelEvent(0.0f, m_win32WheelAccum);
+            m_win32WheelAccum = 0.0f;
+        }
+        io.MouseDrawCursor = true;
     } else {
         io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
         io.AddMouseButtonEvent(0, false);
         io.AddMouseButtonEvent(1, false);
         io.AddMouseButtonEvent(2, false);
         m_diWheelAccum = 0.0f;
+        m_win32WheelAccum = 0.0f;
         io.MouseDrawCursor = false;
     }
 

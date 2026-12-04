@@ -57,7 +57,12 @@ for /f "usebackq delims=" %%P in (`powershell -NoProfile -Command "$sp = (Get-It
 :validate
 if not defined GAME_DIR goto :notfound
 if "%GAME_DIR:~-1%"=="\" set "GAME_DIR=%GAME_DIR:~0,-1%"
-if not exist "%GAME_DIR%\StarWolves.exe" goto :notfound
+if exist "%GAME_DIR%\StarWolves.exe" goto :found_ok
+if exist "%GAME_DIR%\Star Wolves 2.exe" goto :found_ok
+if exist "%GAME_DIR%\sw3cw.exe" goto :found_ok
+goto :notfound
+
+:found_ok
 echo === Target game directory: "%GAME_DIR%" ===
 exit /b 0
 
@@ -71,11 +76,11 @@ goto :eof
 
 :notfound
 if not exist "%GAME_PATH_FILE%" (
-    > "%GAME_PATH_FILE%" echo # Paste the full path to your Star Wolves folder ^(containing StarWolves.exe^) on a line below:
+    > "%GAME_PATH_FILE%" echo # Paste the full path to your Star Wolves 1, 2, or 3 folder ^(containing StarWolves.exe, Star Wolves 2.exe, or sw3cw.exe^) on a line below:
     >> "%GAME_PATH_FILE%" echo # Example: C:\Program Files ^(x86^)\Steam\steamapps\common\Star Wolves
     echo === Created "%GAME_PATH_FILE%" ===
 )
-echo [ERROR] Could not locate Star Wolves directory (StarWolves.exe not found).
+echo [ERROR] Could not locate Star Wolves directory (StarWolves.exe / Star Wolves 2.exe / sw3cw.exe not found).
 echo Paste your game folder path into:
 echo   "%GAME_PATH_FILE%"
 echo Or pass it as an argument:

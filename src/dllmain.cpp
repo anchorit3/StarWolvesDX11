@@ -58,6 +58,9 @@ extern "C" {
 
 IDirect3D9* WINAPI Direct3DCreate9(UINT SDKVersion) {
     SW_LOG_INFO("Direct3DCreate9(SDKVersion=0x%08X)", SDKVersion);
+    if (sw::Config::Get().enableHooks) {
+        sw::EngineHooks::EnsureInstalledDeferred();
+    }
     return new sw::ProxyD3D9();
 }
 

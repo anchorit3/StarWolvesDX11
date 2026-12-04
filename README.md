@@ -1,8 +1,8 @@
 # StarWolvesDX11 (DX12 + Hardware DXR 1.1)
 
-A dual-architecture **DirectX 9 -> DirectX 12 + Hardware DXR 1.1** (with 32-bit DX12 and DX11 fallbacks) proxy renderer (`d3d9.dll` + 64-bit out-of-process `sw_dx12_host64.exe` bridge) for **Star Wolves (2004)**.
+A dual-architecture **DirectX 9 -> DirectX 12 + Hardware DXR 1.1** (with 32-bit DX12 and DX11 fallbacks) proxy renderer (`d3d9.dll` + 64-bit out-of-process `sw_dx12_host64.exe` bridge) for **Star Wolves (2004)**, **Star Wolves 2 (2006)**, and **Star Wolves 3: Civil War (2009)**.
 
-Because 32-bit x86 GPU drivers intentionally disable hardware DirectX Raytracing (`RaytracingTier = 0`), StarWolvesDX11 includes an out-of-process **64-bit DX12/DXR host (`dx12_host64\sw_dx12_host64.exe`)** communicating over 64 MB shared memory IPC + GPU Shared NT handles while keeping `StarWolves.exe`'s native window, Steam Overlay, Alt+Tab, and Dear ImGui (`F11`) overlay intact.
+Because 32-bit x86 GPU drivers intentionally disable hardware DirectX Raytracing (`RaytracingTier = 0`), StarWolvesDX11 includes an out-of-process **64-bit DX12/DXR host (`dx12_host64\sw_dx12_host64.exe`)** communicating over 64 MB shared memory IPC + GPU Shared NT handles while keeping the game's native window, Steam Overlay, Alt+Tab, and Dear ImGui (`F11`) overlay intact.
 
 ## Features
 
@@ -29,25 +29,36 @@ Because 32-bit x86 GPU drivers intentionally disable hardware DirectX Raytracing
 - **Native 4K Borderless Fullscreen & Independent UI Scaling**:
   - `Per-Monitor DPI Aware v2` + DXGI Flip Model (`DXGI_SWAP_EFFECT_FLIP_DISCARD`, tearing support).
   - Decouples physical 3D rendering resolution (`3840x2160` on 4K displays, or custom `RenderWidth`/`RenderHeight`) from the virtual UI/mouse coordinate space (`UIScale=0.0` auto-calculates `physH / 1080.0`, i.e., `2.0x` -> `1920x1080` virtual at 4K).
-  - Unlocks all 32-bit monitor resolutions (`>= 1024x720`) directly in the game's native **Options** menu (`0x00508417`) and syncs changes live (`0x00406AD0`) with `sw_dx11.ini`.
-  - Converts `DISCL_EXCLUSIVE` to `DISCL_NONEXCLUSIVE` in Borderless mode (`0x00423260`) for smooth Alt+Tab, and preserves the game's x87 FPU control word (`_PC_53`) across all backend/Present boundaries so 64-bit ODE physics never breaks with `1.#QNAN0`.
-- **Built-in Engine Bugfix (`Layer 0x17`)**:
-  - Hooks `StarWolves.exe` Layer `0x17` constructor (`0x00428290`) to initialize the uninitialized `m_bUpdate` flag (`+0x1C`), permanently fixing the Windows 10/11 bug where lasers/projectiles freeze mid-air and enemies become invulnerable without compatibility mode.
+  - Unlocks all 32-bit monitor resolutions directly in the game's native **Options** menu (`SW1`, `SW2` & `SW3`) and syncs changes live with `sw_dx11.ini`.
+  - Converts `DISCL_EXCLUSIVE` to `DISCL_NONEXCLUSIVE` in Borderless mode (`SW1`, `SW2` & `SW3`) for smooth Alt+Tab, and preserves the game's x87 FPU control word (`_PC_53`) across all backend/Present boundaries so 64-bit ODE physics never breaks with `1.#QNAN0`.
+- **Built-in Engine Bugfix (`Layer 0x17`) & Trilogy Runtime Hooking**:
+  - Automatically detects **Star Wolves (2004)** (`StarWolves.exe`), **Star Wolves 2 (2006)** (`Star Wolves 2.exe`), and **Star Wolves 3: Civil War (2009)** (`sw3cw.exe`).
+  - Hooks the `Layer 0x17` constructor on **SW1** and **SW2** to initialize the uninitialized `m_bUpdate` flag (`+0x1C`), fixing frozen lasers/projectiles without compatibility mode.
+  - Performs a deferred runtime hook scan for **Star Wolves 3: Civil War** after SteamStub unpacks `.text` in RAM (triggered on `Direct3DCreate9`).
 - **Dear ImGui Debug Overlay (`F11`)**:
   - Press **F11** to toggle live stats (backend, DXR 1.1 BLAS/TLAS/DynLights counters, FPS, pass breakdown), Backend/UI Scale/MSAA selectors, HDR/Bloom/Lighting/RT sliders, texture VFS inspector, and logs.
   - Hold **Shift** while the overlay is open to interact with ImGui; click-through when Shift is not held.
+  - Includes universal `DirectInput8` COM fallback (`DISCL_NONEXCLUSIVE` + mouse click swallowing) and Win32 cursor/wheel fallback so **Shift + F11** clicking works seamlessly across all three games (including `sw3cw.exe`).
+
+## Supported Games
+
+| Game | Executable | Features & Fixes |
+| --- | --- | --- |
+| **Star Wolves (2004)** | `StarWolves.exe` | Full DX12+DXR 1.1, 4K Borderless + Options unlock, `Layer 0x17` fix, HD `.dds` overrides |
+| **Star Wolves 2 (2006)** | `Star Wolves 2.exe` | Full DX12+DXR 1.1, 4K Borderless + Options unlock, `Layer 0x17` fix, HD `.dds` overrides |
+| **Star Wolves 3: Civil War (2009)** | `sw3cw.exe` | Full DX12+DXR 1.1, 4K Borderless + Options unlock, deferred SteamStub runtime hooks, DirectInput8/Win32 `F11` input, HD `.dds` overrides |
 
 ## Installation (From GitHub Release ZIP)
 
-1. Open your **Star Wolves** installation directory (where `StarWolves.exe` lives).
+1. Open your **Star Wolves** (`StarWolves.exe`), **Star Wolves 2** (`Star Wolves 2.exe`), or **Star Wolves 3: Civil War** (`sw3cw.exe`) installation directory.
 2. Back up or remove any older wrapper DLLs if present (such as Steam/GOG bundled DXVK `d3d9.dll` and especially `dxgi.dll` — leaving an old `dxgi.dll` proxy in the game folder breaks DX12 initialization).
-3. Extract the contents of `StarWolvesDX12_DXR_<version>.zip` directly into the **Star Wolves** root directory so you have:
+3. Extract the contents of `StarWolvesDX12_DXR_<version>.zip` directly into the game's root directory so you have:
    - `d3d9.dll`
    - `dxcompiler.dll` & `dxil.dll`
    - `sw_dx11.ini`
    - `shaders\ffp_uber.hlsl` & `shaders\post_hdr_bloom.hlsl`
    - `dx12_host64\sw_dx12_host64.exe`, `dx12_host64\dxcompiler.dll`, `dx12_host64\dxil.dll`
-4. Launch `StarWolves.exe` normally (no Windows XP compatibility mode needed) and press **F11** (+ hold **Shift**) to configure or verify `Backend: Direct3D 12 x64 Bridge (DXR 1.1)`.
+4. Launch the game normally (`StarWolves.exe`, `Star Wolves 2.exe`, or `sw3cw.exe` — no Windows XP compatibility mode needed) and press **F11** (+ hold **Shift**) to configure or verify `Backend: Direct3D 12 x64 Bridge (DXR 1.1)`.
 
 ## Configuration (`sw_dx11.ini`)
 
@@ -118,11 +129,11 @@ OverrideInterfaceTextures=1
 HD texture overrides are **disabled by default** (`EnableTextureOverrides=0`), so vanilla installations without an upscaled texture pack run with zero overhead or conflicts.
 
 ### How to Install Upscaled Textures
-1. Open your **Star Wolves** root directory (the same folder as `StarWolves.exe`, `d3d9.dll`, and `sw_dx11.ini`).
+1. Open your game root directory (where `StarWolves.exe`, `Star Wolves 2.exe`, or `sw3cw.exe` lives alongside `d3d9.dll` and `sw_dx11.ini`).
 2. Create a folder named `textures_hd`:
    ```text
-   <Star Wolves>\
-     StarWolves.exe
+   <Game Root>\
+     StarWolves.exe   (or "Star Wolves 2.exe" / "sw3cw.exe")
      d3d9.dll
      sw_dx11.ini
      textures_hd\
@@ -156,17 +167,19 @@ HD texture overrides are **disabled by default** (`EnableTextureOverrides=0`), s
    scripts\build.bat
    ```
    Outputs: `build\d3d9.dll` and `build64\sw_dx12_host64.exe`.
-2. Deploy directly to your local Star Wolves directory (auto-detects Steam/GOG install; falls back to `game_path.txt`, a path argument, or `STARWOLVES_DIR`, backing up existing `d3d9.dll`/`dxgi.dll` to `backup_dxvk\`):
+2. Deploy directly to any local Star Wolves trilogy directory (auto-detects Steam/GOG install; falls back to `game_path.txt`, a path argument, or `STARWOLVES_DIR`, backing up existing `d3d9.dll`/`dxgi.dll` to `backup_dxvk\`):
    ```bat
    scripts\deploy.bat
-   REM or specify path manually:
+   REM or specify path manually for SW1, SW2, or SW3:
    scripts\deploy.bat "C:\Games\Star Wolves"
+   scripts\deploy.bat "C:\Games\Star Wolves 2"
+   scripts\deploy.bat "C:\Games\Star Wolves 3 Civil War"
    ```
 3. Build a clean GitHub Release `.zip` package into `dist\`:
    ```bat
-   scripts\package_release.bat v1.0.0
+   scripts\package_release.bat v1.1.0
    ```
-   Output: `dist\StarWolvesDX12_DXR_v1.0.0.zip` (plus SHA-256 checksum).
+   Output: `dist\StarWolvesDX12_DXR_v1.1.0.zip` (plus SHA-256 checksum).
 4. Restore original backed-up DXVK files:
    ```bat
    scripts\restore_dxvk.bat

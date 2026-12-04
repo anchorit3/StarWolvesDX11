@@ -19,6 +19,7 @@ public:
     static bool HandleDirectInputMouse(float virtX, float virtY,
                                        bool lmbDown, bool rmbDown, bool mmbDown,
                                        float wheelNotches);
+    static bool ShouldSwallowMouseInput();
 
 private:
     static LRESULT CALLBACK WndProcHook(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -43,6 +44,7 @@ private:
     float m_diMouseY = 0.0f;
     bool m_diMouseDown[3] = {false, false, false};
     float m_diWheelAccum = 0.0f;
+    float m_win32WheelAccum = 0.0f;
     bool m_hasDirectInputMouse = false;
     bool m_wantCaptureMouse = false;
     char m_texFilter[128] = {};
