@@ -19,6 +19,7 @@ public:
     static bool HandleDirectInputMouse(float virtX, float virtY,
                                        bool lmbDown, bool rmbDown, bool mmbDown,
                                        float wheelNotches);
+    static void UpdateDirectInputMousePos(float virtX, float virtY);
     static bool ShouldSwallowMouseInput();
 
 private:
@@ -35,6 +36,7 @@ private:
     int m_scalePresetIdx = 0;
     bool m_savedNotice = false;
     bool m_backendChangedNotice = false;
+    bool m_inputSavedNotice = false;
     bool m_hdrSavedNotice = false;
     bool m_lightingSavedNotice = false;
     bool m_rtSavedNotice = false;

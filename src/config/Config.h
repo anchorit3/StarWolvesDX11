@@ -54,6 +54,9 @@ struct Config {
     std::string textureOverrideDir = "textures_hd";
     bool overrideInterfaceTextures = true;
 
+    bool fixInputOverflow = true;
+    bool smoothCursor = true;
+
     std::string dllDirectory;
 
     static Config& Get();
@@ -64,6 +67,7 @@ struct Config {
     void SaveLightingSettings() const;
     void SaveRTSettings() const;
     void SaveTextureSettings() const;
+    void SaveInputSettings() const;
     std::string ResolvePath(const std::string& relativeOrAbsolute) const;
 
     static void ComputeResolutions(

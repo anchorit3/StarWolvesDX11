@@ -138,6 +138,9 @@ void Config::LoadFromDirectory(const std::string& directory) {
     GetPrivateProfileStringA("Textures", "TextureOverrideDir", "textures_hd", texDirBuf, MAX_PATH, iniPath.c_str());
     textureOverrideDir        = texDirBuf;
     overrideInterfaceTextures = GetPrivateProfileIntA("Textures", "OverrideInterfaceTextures", 1, iniPath.c_str()) != 0;
+
+    fixInputOverflow = GetPrivateProfileIntA("Input", "FixInputOverflow", 1, iniPath.c_str()) != 0;
+    smoothCursor     = GetPrivateProfileIntA("Input", "SmoothCursor", 1, iniPath.c_str()) != 0;
 }
 
 void Config::SaveHDRSettings() const {
@@ -227,6 +230,12 @@ void Config::SaveTextureSettings() const {
     WritePrivateProfileStringA("Textures", "EnableTextureOverrides", enableTextureOverrides ? "1" : "0", iniPath.c_str());
     WritePrivateProfileStringA("Textures", "TextureOverrideDir", textureOverrideDir.c_str(), iniPath.c_str());
     WritePrivateProfileStringA("Textures", "OverrideInterfaceTextures", overrideInterfaceTextures ? "1" : "0", iniPath.c_str());
+}
+
+void Config::SaveInputSettings() const {
+    const std::string iniPath = dllDirectory + "sw_dx11.ini";
+    WritePrivateProfileStringA("Input", "FixInputOverflow", fixInputOverflow ? "1" : "0", iniPath.c_str());
+    WritePrivateProfileStringA("Input", "SmoothCursor", smoothCursor ? "1" : "0", iniPath.c_str());
 }
 
 void Config::SaveDisplaySettings() const {

@@ -9,6 +9,9 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <mutex>
+#include <vector>
 
 namespace sw {
 
@@ -121,27 +124,189 @@ bool g_resFilterPatched = false;
 uint8_t g_origRenderCallBytes[5] = {};
 bool g_renderCallPatched = false;
 std::atomic<void*> g_diMouseDevice{nullptr};
+std::atomic<void*> g_diKeyboardDevice{nullptr};
 
 constexpr GUID kGuidSysMouse = {
     0x6F1D2B60u, 0xD5A0u, 0x11CFu, { 0xBFu, 0xC7u, 0x44u, 0x45u, 0x53u, 0x54u, 0x00u, 0x00u }
 };
+constexpr GUID kGuidSysKeyboard = {
+    0x6F1D2B61u, 0xD5A0u, 0x11CFu, { 0xBFu, 0xC7u, 0x44u, 0x45u, 0x53u, 0x54u, 0x00u, 0x00u }
+};
+
+constexpr HRESULT kDiBufferOverflow    = 0x00000001L;
+constexpr DWORD   kDigddPeek           = 0x00000001u;
+constexpr DWORD   kDimofsX             = 0u;
+constexpr DWORD   kDimofsY             = 4u;
+constexpr DWORD   kDimofsZ             = 8u;
+constexpr DWORD   kTargetDiBufferSize  = 2048u;
+constexpr size_t  kMaxStagingQueueSize = 4096u;
+
+struct DiDeviceObjectData {
+    DWORD     dwOfs;
+    DWORD     dwData;
+    DWORD     dwTimeStamp;
+    DWORD     dwSequence;
+    uintptr_t uAppData;
+};
+static_assert(sizeof(DiDeviceObjectData) == 20, "x86 DIDEVICEOBJECTDATA must be 20 bytes");
+
+struct DiPropDword {
+    DWORD dwSize;
+    DWORD dwHeaderSize;
+    DWORD dwObj;
+    DWORD dwHow;
+    DWORD dwData;
+};
+static_assert(sizeof(DiPropDword) == 20, "DIPROPDWORD must be 20 bytes");
 
 using FnDirectInput8Create = HRESULT (WINAPI*)(HINSTANCE, DWORD, REFIID, LPVOID*, void*);
 using FnDI8CreateDevice    = HRESULT (__stdcall*)(void*, const GUID*, void**, void*);
+using FnDIDevSetProp       = HRESULT (__stdcall*)(void*, const void*, const void*);
 using FnDIDevGetState      = HRESULT (__stdcall*)(void*, DWORD, void*);
 using FnDIDevGetData       = HRESULT (__stdcall*)(void*, DWORD, void*, DWORD*, DWORD);
 using FnDIDevSetCoopLevel  = HRESULT (__stdcall*)(void*, HWND, DWORD);
 
 FnDirectInput8Create g_origDI8Create        = nullptr;
 FnDI8CreateDevice    g_origDI8CreateDevice  = nullptr;
+FnDIDevSetProp       g_origDIDevSetProp     = nullptr;
 FnDIDevGetState      g_origDIDevGetState    = nullptr;
 FnDIDevGetData       g_origDIDevGetData     = nullptr;
 FnDIDevSetCoopLevel  g_origDIDevSetCoop     = nullptr;
 
 uintptr_t g_hookedDI8CreateDevAddr = 0;
+uintptr_t g_hookedDIDevSetPropAddr = 0;
 uintptr_t g_hookedDIDevStateAddr   = 0;
 uintptr_t g_hookedDIDevDataAddr    = 0;
 uintptr_t g_hookedDIDevCoopAddr    = 0;
+bool      g_di8HooksInstalled      = false;
+
+std::mutex g_inputQueueMutex;
+std::deque<DiDeviceObjectData> g_mouseQueue;
+std::deque<DiDeviceObjectData> g_kbQueue;
+
+std::atomic<uint32_t> g_diBufferSize{0};
+std::atomic<uint64_t> g_inputOverflowsPrevented{0};
+std::atomic<uint64_t> g_inputEventsCoalesced{0};
+std::atomic<uint32_t> g_inputPeakQueueDepth{0};
+std::atomic<uint32_t> g_cursorUpdateHzX10{0};
+
+void* g_inputObj = nullptr;
+bool  g_cursorLeadActive = false;
+float g_cursorBaseX = 0.0f;
+float g_cursorBaseY = 0.0f;
+float g_cursorLeadX = 0.0f;
+float g_cursorLeadY = 0.0f;
+
+LARGE_INTEGER g_hzWindowStart{};
+uint32_t g_hzFrameCount = 0;
+
+void CoalesceMouseQueue(std::deque<DiDeviceObjectData>& queue) {
+    const size_t beforeCount = queue.size();
+    if (beforeCount <= 1) {
+        return;
+    }
+
+    std::vector<DiDeviceObjectData> out;
+    out.reserve(beforeCount);
+
+    int32_t sumX = 0, sumY = 0, sumZ = 0;
+    DWORD lastTs = 0, lastSeq = 0;
+    uintptr_t lastAppData = 0;
+
+    auto flushAxes = [&]() {
+        if (sumX != 0) {
+            out.push_back({ kDimofsX, static_cast<DWORD>(sumX), lastTs, lastSeq, lastAppData });
+            sumX = 0;
+        }
+        if (sumY != 0) {
+            out.push_back({ kDimofsY, static_cast<DWORD>(sumY), lastTs, lastSeq, lastAppData });
+            sumY = 0;
+        }
+        if (sumZ != 0) {
+            out.push_back({ kDimofsZ, static_cast<DWORD>(sumZ), lastTs, lastSeq, lastAppData });
+            sumZ = 0;
+        }
+    };
+
+    for (const auto& ev : queue) {
+        if (ev.dwOfs == kDimofsX || ev.dwOfs == kDimofsY || ev.dwOfs == kDimofsZ) {
+            if (ev.dwOfs == kDimofsX) sumX += static_cast<int32_t>(ev.dwData);
+            else if (ev.dwOfs == kDimofsY) sumY += static_cast<int32_t>(ev.dwData);
+            else sumZ += static_cast<int32_t>(ev.dwData);
+            lastTs = ev.dwTimeStamp;
+            lastSeq = ev.dwSequence;
+            lastAppData = ev.uAppData;
+        } else {
+            flushAxes();
+            out.push_back(ev);
+        }
+    }
+    flushAxes();
+
+    if (out.size() < beforeCount) {
+        g_inputEventsCoalesced.fetch_add(static_cast<uint64_t>(beforeCount - out.size()), std::memory_order_relaxed);
+    }
+    queue.assign(out.begin(), out.end());
+}
+
+HRESULT DrainRealDeviceData(void* dev, std::deque<DiDeviceObjectData>& queue, bool isMouse,
+                              int32_t* outNewDx, int32_t* outNewDy) {
+    if (!dev || !g_origDIDevGetData) {
+        return E_POINTER;
+    }
+
+    int32_t newDx = 0;
+    int32_t newDy = 0;
+    DiDeviceObjectData tmpBuf[256];
+
+    for (int iter = 0; iter < 8; ++iter) {
+        DWORD count = 256u;
+        const HRESULT hr = g_origDIDevGetData(dev, sizeof(DiDeviceObjectData), tmpBuf, &count, 0u);
+        if (FAILED(hr)) {
+            if (outNewDx) *outNewDx = newDx;
+            if (outNewDy) *outNewDy = newDy;
+            return hr;
+        }
+        if (hr == kDiBufferOverflow) {
+            g_inputOverflowsPrevented.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        for (DWORD i = 0; i < count; ++i) {
+            const auto& item = tmpBuf[i];
+            if (isMouse) {
+                if (item.dwOfs == kDimofsX) newDx += static_cast<int32_t>(item.dwData);
+                else if (item.dwOfs == kDimofsY) newDy += static_cast<int32_t>(item.dwData);
+            }
+            if (queue.size() >= kMaxStagingQueueSize) {
+                if (isMouse) {
+                    CoalesceMouseQueue(queue);
+                }
+                if (queue.size() >= kMaxStagingQueueSize) {
+                    queue.pop_front();
+                }
+            }
+            queue.push_back(item);
+        }
+
+        if (count < 256u && hr != kDiBufferOverflow) {
+            break;
+        }
+    }
+
+    uint32_t prevPeak = g_inputPeakQueueDepth.load(std::memory_order_relaxed);
+    const uint32_t curDepth = static_cast<uint32_t>(queue.size());
+    while (curDepth > prevPeak &&
+           !g_inputPeakQueueDepth.compare_exchange_weak(prevPeak, curDepth, std::memory_order_relaxed)) {
+    }
+
+    if (isMouse) {
+        CoalesceMouseQueue(queue);
+    }
+
+    if (outNewDx) *outNewDx = newDx;
+    if (outNewDy) *outNewDy = newDy;
+    return S_OK;
+}
 
 bool HookVtableSlotOnce(void* comObj, size_t slot, void* detour, void** orig, uintptr_t& trackedAddr, const char* label) {
     if (!comObj) return false;
@@ -163,6 +328,38 @@ bool HookVtableSlotOnce(void* comObj, size_t slot, void* detour, void** orig, ui
     return false;
 }
 
+HRESULT __stdcall Hook_DIDev_SetProperty(void* self, const void* rguidProp, const void* pdiph) {
+    if (Config::Get().fixInputOverflow &&
+        reinterpret_cast<uintptr_t>(rguidProp) == 1u &&
+        pdiph != nullptr) {
+        DiPropDword prop{};
+        std::memcpy(&prop, pdiph, sizeof(prop));
+        if (prop.dwSize == sizeof(DiPropDword) &&
+            prop.dwHeaderSize == 16u &&
+            prop.dwData > 0u &&
+            prop.dwData < kTargetDiBufferSize) {
+            const DWORD origSize = prop.dwData;
+            prop.dwData = kTargetDiBufferSize;
+            const HRESULT hr = g_origDIDevSetProp(self, rguidProp, &prop);
+            if (SUCCEEDED(hr)) {
+                g_diBufferSize.store(kTargetDiBufferSize, std::memory_order_relaxed);
+                SW_LOG_INFO("COM DirectInput8 dev %p DIPROP_BUFFERSIZE bumped %lu -> %lu",
+                            self, origSize, kTargetDiBufferSize);
+                return hr;
+            }
+        }
+    }
+    const HRESULT hr = g_origDIDevSetProp(self, rguidProp, pdiph);
+    if (SUCCEEDED(hr) && reinterpret_cast<uintptr_t>(rguidProp) == 1u && pdiph != nullptr) {
+        DiPropDword prop{};
+        std::memcpy(&prop, pdiph, sizeof(prop));
+        if (prop.dwSize == sizeof(DiPropDword) && prop.dwData > 0u) {
+            g_diBufferSize.store(static_cast<uint32_t>(prop.dwData), std::memory_order_relaxed);
+        }
+    }
+    return hr;
+}
+
 HRESULT __stdcall Hook_DIDev_SetCooperativeLevel(void* self, HWND hwnd, DWORD flags) {
     const DWORD origFlags = flags;
     if (Config::Get().borderlessWindowed && (flags & 0x1u)) {
@@ -175,7 +372,8 @@ HRESULT __stdcall Hook_DIDev_SetCooperativeLevel(void* self, HWND hwnd, DWORD fl
 
 HRESULT __stdcall Hook_DIDev_GetDeviceState(void* self, DWORD cbData, void* lpvData) {
     HRESULT hr = g_origDIDevGetState(self, cbData, lpvData);
-    if (SUCCEEDED(hr) && self && self == g_diMouseDevice.load(std::memory_order_acquire) &&
+    if (SUCCEEDED(hr) && g_origInputPoll == nullptr &&
+        self && self == g_diMouseDevice.load(std::memory_order_acquire) &&
         DebugOverlay::ShouldSwallowMouseInput() && lpvData && cbData > 0 && cbData <= 64) {
         std::memset(lpvData, 0, cbData);
     }
@@ -183,13 +381,70 @@ HRESULT __stdcall Hook_DIDev_GetDeviceState(void* self, DWORD cbData, void* lpvD
 }
 
 HRESULT __stdcall Hook_DIDev_GetDeviceData(void* self, DWORD cbObjectData, void* rgdod, DWORD* pdwInOut, DWORD dwFlags) {
-    HRESULT hr = g_origDIDevGetData(self, cbObjectData, rgdod, pdwInOut, dwFlags);
-    if (SUCCEEDED(hr) && self && self == g_diMouseDevice.load(std::memory_order_acquire) &&
-        DebugOverlay::ShouldSwallowMouseInput() && pdwInOut) {
+    const bool fixEnabled = Config::Get().fixInputOverflow;
+    void* mouseDev = g_diMouseDevice.load(std::memory_order_acquire);
+    void* kbDev    = g_diKeyboardDevice.load(std::memory_order_acquire);
+    const bool isMouse = (self != nullptr && self == mouseDev);
+    const bool isKb    = (self != nullptr && self == kbDev);
+
+    if (!fixEnabled || cbObjectData != sizeof(DiDeviceObjectData) || (!isMouse && !isKb)) {
+        HRESULT hr = g_origDIDevGetData(self, cbObjectData, rgdod, pdwInOut, dwFlags);
+        if (fixEnabled && hr == kDiBufferOverflow) {
+            g_inputOverflowsPrevented.fetch_add(1, std::memory_order_relaxed);
+            hr = S_OK;
+        }
+        if (SUCCEEDED(hr) && g_origInputPoll == nullptr && isMouse &&
+            DebugOverlay::ShouldSwallowMouseInput() && pdwInOut) {
+            *pdwInOut = 0;
+            return S_OK;
+        }
+        return hr;
+    }
+
+    std::lock_guard<std::mutex> lock(g_inputQueueMutex);
+    auto& queue = isMouse ? g_mouseQueue : g_kbQueue;
+
+    // Flush request (rgdod == nullptr)
+    if (rgdod == nullptr) {
+        queue.clear();
+        HRESULT hr = g_origDIDevGetData(self, cbObjectData, rgdod, pdwInOut, dwFlags);
+        if (hr == kDiBufferOverflow) {
+            g_inputOverflowsPrevented.fetch_add(1, std::memory_order_relaxed);
+            hr = S_OK;
+        }
+        return hr;
+    }
+
+    if (!pdwInOut) {
+        return E_POINTER;
+    }
+
+    const HRESULT drainHr = DrainRealDeviceData(self, queue, isMouse, nullptr, nullptr);
+    if (FAILED(drainHr) && queue.empty()) {
+        *pdwInOut = 0;
+        return drainHr;
+    }
+
+    if (isMouse && g_origInputPoll == nullptr && DebugOverlay::ShouldSwallowMouseInput()) {
+        if ((dwFlags & kDigddPeek) == 0) {
+            queue.clear();
+        }
         *pdwInOut = 0;
         return S_OK;
     }
-    return hr;
+
+    const DWORD requested = *pdwInOut;
+    const DWORD toCopy = std::min<DWORD>(requested, static_cast<DWORD>(queue.size()));
+    auto* dst = reinterpret_cast<DiDeviceObjectData*>(rgdod);
+    for (DWORD i = 0; i < toCopy; ++i) {
+        dst[i] = queue[i];
+    }
+    if ((dwFlags & kDigddPeek) == 0 && toCopy > 0) {
+        queue.erase(queue.begin(), queue.begin() + toCopy);
+    }
+
+    *pdwInOut = toCopy;
+    return S_OK;
 }
 
 HRESULT __stdcall Hook_DI8_CreateDevice(void* self, const GUID* rguid, void** ppDev, void* unk) {
@@ -198,10 +453,14 @@ HRESULT __stdcall Hook_DI8_CreateDevice(void* self, const GUID* rguid, void** pp
         if (rguid && std::memcmp(rguid, &kGuidSysMouse, sizeof(GUID)) == 0) {
             g_diMouseDevice.store(*ppDev, std::memory_order_release);
             SW_LOG_INFO("Captured COM DirectInput8 SysMouse device @ %p", *ppDev);
+        } else if (rguid && std::memcmp(rguid, &kGuidSysKeyboard, sizeof(GUID)) == 0) {
+            g_diKeyboardDevice.store(*ppDev, std::memory_order_release);
+            SW_LOG_INFO("Captured COM DirectInput8 SysKeyboard device @ %p", *ppDev);
         }
-        HookVtableSlotOnce(*ppDev, 9,  reinterpret_cast<void*>(&Hook_DIDev_GetDeviceState),     reinterpret_cast<void**>(&g_origDIDevGetState), g_hookedDIDevStateAddr, "IDirectInputDevice8::GetDeviceState");
-        HookVtableSlotOnce(*ppDev, 10, reinterpret_cast<void*>(&Hook_DIDev_GetDeviceData),      reinterpret_cast<void**>(&g_origDIDevGetData),  g_hookedDIDevDataAddr,  "IDirectInputDevice8::GetDeviceData");
-        HookVtableSlotOnce(*ppDev, 13, reinterpret_cast<void*>(&Hook_DIDev_SetCooperativeLevel),reinterpret_cast<void**>(&g_origDIDevSetCoop),  g_hookedDIDevCoopAddr,  "IDirectInputDevice8::SetCooperativeLevel");
+        HookVtableSlotOnce(*ppDev, 6,  reinterpret_cast<void*>(&Hook_DIDev_SetProperty),         reinterpret_cast<void**>(&g_origDIDevSetProp),  g_hookedDIDevSetPropAddr, "IDirectInputDevice8::SetProperty");
+        HookVtableSlotOnce(*ppDev, 9,  reinterpret_cast<void*>(&Hook_DIDev_GetDeviceState),      reinterpret_cast<void**>(&g_origDIDevGetState), g_hookedDIDevStateAddr,   "IDirectInputDevice8::GetDeviceState");
+        HookVtableSlotOnce(*ppDev, 10, reinterpret_cast<void*>(&Hook_DIDev_GetDeviceData),       reinterpret_cast<void**>(&g_origDIDevGetData),  g_hookedDIDevDataAddr,    "IDirectInputDevice8::GetDeviceData");
+        HookVtableSlotOnce(*ppDev, 13, reinterpret_cast<void*>(&Hook_DIDev_SetCooperativeLevel), reinterpret_cast<void**>(&g_origDIDevSetCoop),  g_hookedDIDevCoopAddr,    "IDirectInputDevice8::SetCooperativeLevel");
     }
     return hr;
 }
@@ -217,6 +476,9 @@ HRESULT WINAPI Hook_DirectInput8Create(HINSTANCE hinst, DWORD dwVersion, REFIID 
 }
 
 void InstallDirectInput8Hooks() {
+    if (g_di8HooksInstalled) {
+        return;
+    }
     HMODULE diMod = GetModuleHandleA("dinput8.dll");
     if (!diMod) {
         diMod = LoadLibraryA("dinput8.dll");
@@ -233,7 +495,8 @@ void InstallDirectInput8Hooks() {
     if (MH_CreateHook(pCreate, reinterpret_cast<void*>(&Hook_DirectInput8Create),
                       reinterpret_cast<void**>(&g_origDI8Create)) == MH_OK &&
         MH_EnableHook(pCreate) == MH_OK) {
-        SW_LOG_INFO("Hooked DirectInput8Create @ %p (COM mouse/coop fallback)", pCreate);
+        g_di8HooksInstalled = true;
+        SW_LOG_INFO("Hooked DirectInput8Create @ %p (COM buffer/overflow & coop fallback)", pCreate);
     }
 }
 thread_local std::string g_loadingTexPath;
@@ -299,11 +562,27 @@ int __fastcall Hook_SetDeviceCoopLevel(void* ecx, void*, int deviceId, uint32_t 
 }
 
 uint32_t __fastcall Hook_InputPoll(void* ecx, void*, int deviceId, float dt) {
+    if (deviceId == 1 && ecx && g_cursorLeadActive && g_inputObj == ecx) {
+        auto* base = reinterpret_cast<uint8_t*>(ecx);
+        *reinterpret_cast<float*>(base + 0x824) = g_cursorBaseX;
+        *reinterpret_cast<float*>(base + 0x828) = g_cursorBaseY;
+        g_cursorLeadX = 0.0f;
+        g_cursorLeadY = 0.0f;
+        g_cursorLeadActive = false;
+    }
+
     uint32_t ret = g_origInputPoll(ecx, deviceId, dt);
     if (deviceId == 1 && ecx) {
         auto* base = reinterpret_cast<uint8_t*>(ecx);
         const float virtX = *reinterpret_cast<const float*>(base + 0x824);
         const float virtY = *reinterpret_cast<const float*>(base + 0x828);
+        g_inputObj = ecx;
+        g_cursorBaseX = virtX;
+        g_cursorBaseY = virtY;
+        g_cursorLeadX = 0.0f;
+        g_cursorLeadY = 0.0f;
+        g_cursorLeadActive = false;
+
         const float rawWheel = *reinterpret_cast<const float*>(base + 0x834);
         const float wheelSens = *reinterpret_cast<const float*>(base + 0x18);
         const float denom = (wheelSens > 1e-4f) ? (120.0f * wheelSens) : 120.0f;
@@ -960,9 +1239,7 @@ bool InstallHooksForActiveProfile() {
     ok &= createAndEnable(g_activeProfile->addrChangeResolution,   reinterpret_cast<void*>(&Hook_ChangeResolution),   reinterpret_cast<void**>(&g_origChangeResolution),   "ChangeResolution");
     ok &= createAndEnable(g_activeProfile->addrOptionsWindowInit,  reinterpret_cast<void*>(&Hook_OptionsWindowInit),  reinterpret_cast<void**>(&g_origOptionsWindowInit),  "OptionsWindowInit");
 
-    if (g_activeProfile->addrSetDeviceCoopLevel == 0 || g_activeProfile->addrInputPoll == 0) {
-        InstallDirectInput8Hooks();
-    }
+    InstallDirectInput8Hooks();
 
     PatchResolutionFilter();
 
@@ -999,7 +1276,24 @@ void EngineHooks::EnsureInstalledDeferred() {
 }
 
 void EngineHooks::Uninstall() {
+    {
+        std::lock_guard<std::mutex> lock(g_inputQueueMutex);
+        g_mouseQueue.clear();
+        g_kbQueue.clear();
+    }
     g_diMouseDevice.store(nullptr, std::memory_order_release);
+    g_diKeyboardDevice.store(nullptr, std::memory_order_release);
+    g_inputObj = nullptr;
+    g_cursorLeadActive = false;
+    g_cursorLeadX = 0.0f;
+    g_cursorLeadY = 0.0f;
+    g_cursorUpdateHzX10.store(0, std::memory_order_relaxed);
+    g_di8HooksInstalled = false;
+    g_hookedDI8CreateDevAddr = 0;
+    g_hookedDIDevSetPropAddr = 0;
+    g_hookedDIDevStateAddr = 0;
+    g_hookedDIDevDataAddr = 0;
+    g_hookedDIDevCoopAddr = 0;
     if (!g_installed) return;
     if (g_renderCallPatched && g_activeProfile && g_activeProfile->addrRenderAllLayersCallSite != 0) {
         auto* ptr = reinterpret_cast<uint8_t*>(g_activeProfile->addrRenderAllLayersCallSite);
@@ -1098,6 +1392,115 @@ void EngineHooks::ProcessPendingDisplayReapply(void* hwndPtr) {
     SW_LOG_INFO("Live display reapply: render=%ux%u virtual=%ux%u borderless=%d",
                 physW, physH, virtW, virtH, useBorderless ? 1 : 0);
     g_origChangeResolution(engine3D, useBorderless ? 1u : 0u, physW, physH, 32u);
+}
+
+void EngineHooks::UpdateSmoothCursor(uint32_t virtW, uint32_t virtH) {
+    const Config& cfg = Config::Get();
+    void* mouseDev = g_diMouseDevice.load(std::memory_order_acquire);
+    if (!cfg.smoothCursor || !g_inputObj || !mouseDev || !g_origDIDevGetData) {
+        if (g_cursorLeadActive && g_inputObj) {
+            auto* base = reinterpret_cast<uint8_t*>(g_inputObj);
+            *reinterpret_cast<float*>(base + 0x824) = g_cursorBaseX;
+            *reinterpret_cast<float*>(base + 0x828) = g_cursorBaseY;
+            g_cursorLeadX = 0.0f;
+            g_cursorLeadY = 0.0f;
+            g_cursorLeadActive = false;
+        }
+        g_cursorUpdateHzX10.store(0, std::memory_order_relaxed);
+        g_hzFrameCount = 0;
+        g_hzWindowStart.QuadPart = 0;
+        return;
+    }
+
+    int32_t newDx = 0;
+    int32_t newDy = 0;
+    HRESULT drainHr = S_OK;
+    {
+        std::lock_guard<std::mutex> lock(g_inputQueueMutex);
+        drainHr = DrainRealDeviceData(mouseDev, g_mouseQueue, true, &newDx, &newDy);
+    }
+    if (FAILED(drainHr)) {
+        return;
+    }
+
+    auto* base = reinterpret_cast<uint8_t*>(g_inputObj);
+    const uint32_t flags = *reinterpret_cast<const uint32_t*>(base + 0x848);
+    if ((flags & 0x01u) == 0u || (flags & 0x10u) != 0u) {
+        if (g_cursorLeadActive) {
+            *reinterpret_cast<float*>(base + 0x824) = g_cursorBaseX;
+            *reinterpret_cast<float*>(base + 0x828) = g_cursorBaseY;
+            g_cursorLeadX = 0.0f;
+            g_cursorLeadY = 0.0f;
+            g_cursorLeadActive = false;
+        }
+        return;
+    }
+
+    float sens = *reinterpret_cast<const float*>(base + 0x14);
+    if (!(sens > 0.001f && sens < 20.0f)) {
+        sens = 1.0f;
+    }
+
+    g_cursorLeadX += static_cast<float>(newDx) * sens;
+    g_cursorLeadY += static_cast<float>(newDy) * sens;
+
+    float minX = 0.0f;
+    float minY = 0.0f;
+    float maxX = static_cast<float>((virtW > 1u ? virtW : 1920u) - 1u);
+    float maxY = static_cast<float>((virtH > 1u ? virtH : 1080u) - 1u);
+    if ((flags & 0x08u) != 0u) {
+        const int32_t rx = *reinterpret_cast<const int32_t*>(base + 0x838);
+        const int32_t ry = *reinterpret_cast<const int32_t*>(base + 0x83C);
+        const int32_t rw = *reinterpret_cast<const int32_t*>(base + 0x840);
+        const int32_t rh = *reinterpret_cast<const int32_t*>(base + 0x844);
+        if (rw > 0 && rh > 0) {
+            minX = static_cast<float>(rx);
+            minY = static_cast<float>(ry);
+            maxX = static_cast<float>(rx + rw - 1);
+            maxY = static_cast<float>(ry + rh - 1);
+        }
+    }
+
+    const float predX = std::clamp(g_cursorBaseX + g_cursorLeadX, minX, maxX);
+    const float predY = std::clamp(g_cursorBaseY + g_cursorLeadY, minY, maxY);
+    g_cursorLeadX = predX - g_cursorBaseX;
+    g_cursorLeadY = predY - g_cursorBaseY;
+
+    *reinterpret_cast<float*>(base + 0x824) = predX;
+    *reinterpret_cast<float*>(base + 0x828) = predY;
+    g_cursorLeadActive = true;
+
+    DebugOverlay::UpdateDirectInputMousePos(predX, predY);
+
+    LARGE_INTEGER now{}, freq{};
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    if (g_hzWindowStart.QuadPart == 0) {
+        g_hzWindowStart = now;
+        g_hzFrameCount = 1;
+    } else {
+        ++g_hzFrameCount;
+        const double dt = static_cast<double>(now.QuadPart - g_hzWindowStart.QuadPart) /
+                          static_cast<double>(freq.QuadPart);
+        if (dt >= 0.5) {
+            const float hz = static_cast<float>(static_cast<double>(g_hzFrameCount) / dt);
+            g_cursorUpdateHzX10.store(static_cast<uint32_t>(hz * 10.0f), std::memory_order_relaxed);
+            g_hzWindowStart = now;
+            g_hzFrameCount = 0;
+        }
+    }
+}
+
+InputFixStats EngineHooks::GetInputFixStats() {
+    InputFixStats st;
+    st.di8HooksActive = (g_hookedDIDevDataAddr != 0);
+    st.smoothCursorActive = Config::Get().smoothCursor && (g_inputObj != nullptr) && (g_origDIDevGetData != nullptr);
+    st.bufferSize = g_diBufferSize.load(std::memory_order_relaxed);
+    st.overflowsPrevented = g_inputOverflowsPrevented.load(std::memory_order_relaxed);
+    st.eventsCoalesced = g_inputEventsCoalesced.load(std::memory_order_relaxed);
+    st.peakQueueDepth = g_inputPeakQueueDepth.load(std::memory_order_relaxed);
+    st.cursorUpdateHz = static_cast<float>(g_cursorUpdateHzX10.load(std::memory_order_relaxed)) * 0.1f;
+    return st;
 }
 
 } // namespace sw

@@ -380,6 +380,7 @@ HRESULT STDMETHODCALLTYPE ProxyDevice9::GetDepthStencilSurface(IDirect3DSurface9
 
 HRESULT STDMETHODCALLTYPE ProxyDevice9::BeginScene() {
     if (!m_frameStarted && m_backend) {
+        EngineHooks::UpdateSmoothCursor(m_pp.BackBufferWidth, m_pp.BackBufferHeight);
         m_backend->BeginFrame();
         m_frameStarted = true;
     }

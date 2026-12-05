@@ -65,6 +65,18 @@ bool DebugOverlay::HandleDirectInputMouse(float virtX, float virtY,
     return self->m_wantCaptureMouse;
 }
 
+void DebugOverlay::UpdateDirectInputMousePos(float virtX, float virtY) {
+    DebugOverlay* self = g_overlayInstance;
+    if (!self || !self->m_initialized || !self->m_visible || !self->m_backend || !self->m_hasDirectInputMouse) {
+        return;
+    }
+    const FrameStats stats = self->m_backend->GetStats();
+    const float sx = static_cast<float>(stats.width)  / static_cast<float>(std::max(1u, stats.virtualWidth));
+    const float sy = static_cast<float>(stats.height) / static_cast<float>(std::max(1u, stats.virtualHeight));
+    self->m_diMouseX = virtX * sx;
+    self->m_diMouseY = virtY * sy;
+}
+
 bool DebugOverlay::ShouldSwallowMouseInput() {
     DebugOverlay* self = g_overlayInstance;
     if (!self || !self->m_initialized || !self->m_visible) {
@@ -136,10 +148,16 @@ bool DebugOverlay::Init(HWND hwnd, IRenderBackend* backend) {
     const FrameStats stats = m_backend->GetStats();
     const auto& cfg = Config::Get();
     m_uiScale = (cfg.overlayScale > 0.05f)
-        ? std::clamp(cfg.overlayScale, 1.0f, 3.0f)
-        : std::clamp(static_cast<float>(stats.height) / 1080.0f, 1.0f, 3.0f);
+        ? std::clamp(cfg.overlayScale, 0.6f, 3.0f)
+        : std::clamp((static_cast<float>(stats.height) / 1080.0f) * 0.80f, 0.85f, 2.2f);
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.WindowPadding = ImVec2(7.0f, 6.0f);
+    style.FramePadding = ImVec2(5.0f, 3.0f);
+    style.ItemSpacing = ImVec2(6.0f, 4.0f);
+    style.WindowRounding = 4.0f;
+    style.FrameRounding = 3.0f;
     io.FontGlobalScale = m_uiScale;
-    ImGui::GetStyle().ScaleAllSizes(m_uiScale);
+    style.ScaleAllSizes(m_uiScale);
 
     if (cfg.uiScale <= 0.05f) {
         m_scalePresetIdx = 0;
@@ -205,7 +223,7 @@ void DebugOverlay::Render() {
     if (stats.width > 0 && stats.height > 0) {
         io.DisplaySize = ImVec2(static_cast<float>(stats.width), static_cast<float>(stats.height));
         if (Config::Get().overlayScale <= 0.05f) {
-            const float targetScale = std::clamp(static_cast<float>(stats.height) / 1080.0f, 1.0f, 3.0f);
+            const float targetScale = std::clamp((static_cast<float>(stats.height) / 1080.0f) * 0.80f, 0.85f, 2.2f);
             if (std::fabs(targetScale - m_uiScale) > 0.05f && m_uiScale > 0.05f) {
                 ImGui::GetStyle().ScaleAllSizes(targetScale / m_uiScale);
                 m_uiScale = targetScale;
@@ -259,288 +277,292 @@ void DebugOverlay::Render() {
 
     DebugOverrides& ov = m_backend->GetOverrides();
 
-    ImGui::SetNextWindowSize(ImVec2(450.f * m_uiScale, 560.f * m_uiScale), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(360.f * m_uiScale, 400.f * m_uiScale), ImGuiCond_FirstUseEver);
     const ImGuiWindowFlags winFlags = shiftHeld ? ImGuiWindowFlags_None : ImGuiWindowFlags_NoInputs;
-    if (ImGui::Begin("Star Wolves DX11 Debug [F11]", &m_visible, winFlags)) {
+    if (ImGui::Begin("Star Wolves DX11 [F11]", &m_visible, winFlags)) {
         if (!m_visible) {
             io.MouseDrawCursor = false;
             m_wantCaptureMouse = false;
         }
 
         if (shiftHeld) {
-            ImGui::TextColored(ImVec4(0.45f, 1.0f, 0.45f, 1.0f), "[SHIFT held - Overlay interactive]");
+            ImGui::TextColored(ImVec4(0.45f, 1.0f, 0.45f, 1.0f), "[SHIFT held - Interactive]");
         } else {
-            ImGui::TextDisabled("Hold [SHIFT] to click/drag overlay (click-through otherwise)");
+            ImGui::TextDisabled("Hold [SHIFT] to interact (click-through otherwise)");
         }
 
         const float gameUiScale = static_cast<float>(stats.height) / static_cast<float>(std::max(1u, stats.virtualHeight));
-        ImGui::Text("Backend: %s", m_backend->GetBackendName());
-        if (stats.msaaSamples > 1) {
-            ImGui::Text("Render: %u x %u (%s, %ux MSAA)", stats.width, stats.height,
-                        stats.borderless ? "Borderless Fullscreen" : "Windowed", stats.msaaSamples);
-        } else {
-            ImGui::Text("Render: %u x %u (%s, No MSAA)", stats.width, stats.height,
-                        stats.borderless ? "Borderless Fullscreen" : "Windowed");
-        }
-        ImGui::Text("UI Virtual: %u x %u (%.2fx)", stats.virtualWidth, stats.virtualHeight, gameUiScale);
-        ImGui::Text("FPS: %.1f (%.2f ms)", stats.fps, stats.frameMs);
-        ImGui::Text("Engine Hooks: %s (3D layers/frames: %llu)",
-                    EngineHooks::IsInstalled() ? "Active" : "Inactive",
-                    static_cast<unsigned long long>(EngineHooks::GetLayerRenderCount()));
         const uint32_t l17Fixes = EngineHooks::GetLayer17FixCount();
-        if (l17Fixes > 0) {
-            ImGui::Text("Projectile Bugfix (Layer 0x17): Active (prev=0x%08X -> 1)",
-                        EngineHooks::GetLayer17LastRawValue());
+        if (stats.msaaSamples > 1) {
+            ImGui::Text("%s | %ux%u (%s, %ux MSAA) | %.1f FPS",
+                        m_backend->GetBackendName(), stats.width, stats.height,
+                        stats.borderless ? "Borderless" : "Windowed", stats.msaaSamples, stats.fps);
         } else {
-            ImGui::Text("Projectile Bugfix (Layer 0x17): Armed");
+            ImGui::Text("%s | %ux%u (%s) | %.1f FPS",
+                        m_backend->GetBackendName(), stats.width, stats.height,
+                        stats.borderless ? "Borderless" : "Windowed", stats.fps);
         }
+        ImGui::Text("UI: %ux%u (%.2fx) | Hooks: %s | L17: %s",
+                    stats.virtualWidth, stats.virtualHeight, gameUiScale,
+                    EngineHooks::IsInstalled() ? "Active" : "Off",
+                    (l17Fixes > 0) ? "Fixed" : "Armed");
 
-        ImGui::SeparatorText("Display & UI Scaling");
-        static const char* kBackendLabels[] = { "DX12 (64-bit DXR)", "DX12 (32-bit)", "DX11" };
-        static const char* kBackendIds[]    = { "DX12_64", "DX12", "DX11" };
-        int backendIdx = 0;
-        if (Config::Get().backend == "DX12") backendIdx = 1;
-        else if (Config::Get().backend == "DX11") backendIdx = 2;
-        if (ImGui::Combo("Backend", &backendIdx, kBackendLabels, IM_ARRAYSIZE(kBackendLabels))) {
-            Config::Get().backend = kBackendIds[backendIdx];
-            m_backendChangedNotice = true;
-            m_savedNotice = false;
-        }
-        if (m_backendChangedNotice) {
-            ImGui::SameLine();
-            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Restart game after switching backend");
-        }
-        static const char* kScaleLabels[] = {
-            "Auto (1080p ref)", "1.0x (Native)", "1.5x", "2.0x", "2.5x", "3.0x"
-        };
-        static const float kScaleValues[] = { 0.0f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f };
-        if (ImGui::Combo("UI Scale", &m_scalePresetIdx, kScaleLabels, IM_ARRAYSIZE(kScaleLabels))) {
-            Config::Get().uiScale = kScaleValues[m_scalePresetIdx];
-            EngineHooks::RequestDisplayReapply();
-            m_savedNotice = false;
-        }
-        static const char* kMsaaLabels[] = { "Off (1x)", "2x MSAA", "4x MSAA", "8x MSAA" };
-        static constexpr uint32_t kMsaaValues[] = { 1, 2, 4, 8 };
-        int msaaIdx = 0;
-        if (ov.msaaSamples >= 8) msaaIdx = 3;
-        else if (ov.msaaSamples >= 4) msaaIdx = 2;
-        else if (ov.msaaSamples >= 2) msaaIdx = 1;
-        if (ImGui::Combo("MSAA", &msaaIdx, kMsaaLabels, IM_ARRAYSIZE(kMsaaLabels))) {
-            ov.msaaSamples = kMsaaValues[msaaIdx];
-            Config::Get().msaaSamples = ov.msaaSamples;
-            m_savedNotice = false;
-        }
-        if (ImGui::Button("Save to sw_dx11.ini")) {
-            auto& cfg = Config::Get();
-            cfg.uiScale = kScaleValues[m_scalePresetIdx];
-            cfg.msaaSamples = ov.msaaSamples;
-            cfg.SaveDisplaySettings();
-            m_savedNotice = true;
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Reset Auto Native")) {
-            auto& cfg = Config::Get();
-            cfg.renderWidth = 0;
-            cfg.renderHeight = 0;
-            cfg.borderlessWindowed = true;
-            cfg.uiScale = 0.0f;
-            m_scalePresetIdx = 0;
-            cfg.SaveDisplaySettings();
-            EngineHooks::RequestDisplayReapply();
-            m_savedNotice = true;
-        }
-        if (m_savedNotice) {
-            ImGui::SameLine();
-            ImGui::TextUnformatted("Saved!");
-        }
-
-        ImGui::SeparatorText("Pass Breakdown");
-        ImGui::Text("3D Pass: %u draw calls | %u tris", stats.drawCalls3D, stats.triangles3D);
-        ImGui::Text("UI Pass: %u draw calls | %u tris", stats.drawCallsUI, stats.trianglesUI);
-        ImGui::Text("Active GPU Textures: %u", stats.activeTextureCount);
-
-        ImGui::SeparatorText("Render Toggles");
-        ImGui::Checkbox("Show 3D Pass", &ov.show3D);
-        ImGui::SameLine();
-        ImGui::Checkbox("Show UI Pass", &ov.showUI);
-        ImGui::Checkbox("Wireframe", &ov.wireframe);
-        ImGui::SameLine();
-        ImGui::Checkbox("VSync", &ov.vsync);
-        ImGui::Checkbox("Disable Lighting", &ov.disableLighting);
-        ImGui::SameLine();
-        ImGui::Checkbox("Disable Fog", &ov.disableFog);
-        ImGui::Checkbox("Disable AlphaTest", &ov.disableAlphaTest);
-
-        int aniso = static_cast<int>(ov.forceAnisotropy);
-        if (ImGui::SliderInt("Force Anisotropy", &aniso, 1, 16)) {
-            ov.forceAnisotropy = static_cast<uint32_t>(aniso);
-        }
-
-        ImGui::SeparatorText("HDR & Bloom");
-        bool hdrChanged = false;
-        hdrChanged |= ImGui::Checkbox("Enable HDR & Bloom", &ov.hdrBloomEnabled);
-        static const char* kToneMapLabels[] = {
-            "ACES Filmic", "Reinhard Luminance", "Neutral (SDR + Bloom)"
-        };
-        hdrChanged |= ImGui::Combo("Tone Mapping", &ov.toneMapMode, kToneMapLabels, IM_ARRAYSIZE(kToneMapLabels));
-        hdrChanged |= ImGui::SliderFloat("Bloom Intensity", &ov.bloomIntensity, 0.0f, 2.0f, "%.2f");
-        hdrChanged |= ImGui::SliderFloat("Bloom Threshold", &ov.bloomThreshold, 0.0f, 3.0f, "%.2f");
-        hdrChanged |= ImGui::SliderFloat("Bloom Soft Knee", &ov.bloomKnee, 0.0f, 1.0f, "%.2f");
-        hdrChanged |= ImGui::SliderFloat("Additive HDR Boost", &ov.additiveHdrBoost, 1.0f, 6.0f, "%.2fx");
-        hdrChanged |= ImGui::SliderFloat("Exposure", &ov.exposure, 0.5f, 2.0f, "%.2f");
-        if (hdrChanged) {
-            m_hdrSavedNotice = false;
-        }
-        if (ImGui::Button("Reset HDR")) {
-            ov.hdrBloomEnabled = true;
-            ov.toneMapMode = 0;
-            ov.bloomIntensity = 0.45f;
-            ov.bloomThreshold = 0.85f;
-            ov.bloomKnee = 0.50f;
-            ov.additiveHdrBoost = 2.50f;
-            ov.exposure = 1.00f;
-            m_hdrSavedNotice = false;
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Save HDR to sw_dx11.ini")) {
-            auto& cfg = Config::Get();
-            cfg.hdrBloomEnabled  = ov.hdrBloomEnabled;
-            cfg.toneMapMode      = ov.toneMapMode;
-            cfg.bloomIntensity   = ov.bloomIntensity;
-            cfg.bloomThreshold   = ov.bloomThreshold;
-            cfg.bloomKnee        = ov.bloomKnee;
-            cfg.additiveHdrBoost = ov.additiveHdrBoost;
-            cfg.exposure         = ov.exposure;
-            cfg.SaveHDRSettings();
-            m_hdrSavedNotice = true;
-        }
-        if (m_hdrSavedNotice) {
-            ImGui::SameLine();
-            ImGui::TextUnformatted("Saved!");
-        }
-
-        ImGui::SeparatorText("Lighting & Materials (Per-Pixel)");
-        bool lightChanged = false;
-        lightChanged |= ImGui::Checkbox("Per-Pixel Lighting & Remaster Materials", &ov.perPixelLighting);
-        lightChanged |= ImGui::SliderFloat("Metallic Specular", &ov.specularStrength, 0.0f, 2.0f, "%.2f");
-        lightChanged |= ImGui::SliderFloat("Specular Sharpness", &ov.specularPower, 8.0f, 128.0f, "%.0f");
-        lightChanged |= ImGui::SliderFloat("Fresnel Rim-Light", &ov.rimStrength, 0.0f, 1.5f, "%.2f");
-        lightChanged |= ImGui::SliderFloat("Rim Falloff", &ov.rimPower, 1.5f, 8.0f, "%.1f");
-        lightChanged |= ImGui::SliderFloat("Hull Micro-Bump", &ov.microBumpStrength, 0.0f, 1.5f, "%.2f");
-        if (lightChanged) {
-            m_lightingSavedNotice = false;
-        }
-        if (ImGui::Button("Reset Lighting")) {
-            ov.perPixelLighting  = true;
-            ov.specularStrength  = 0.45f;
-            ov.specularPower     = 40.0f;
-            ov.rimStrength       = 0.28f;
-            ov.rimPower          = 3.50f;
-            ov.microBumpStrength = 0.30f;
-            m_lightingSavedNotice = false;
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Save Lighting to sw_dx11.ini")) {
-            auto& cfg = Config::Get();
-            cfg.perPixelLighting  = ov.perPixelLighting;
-            cfg.specularStrength  = ov.specularStrength;
-            cfg.specularPower     = ov.specularPower;
-            cfg.rimStrength       = ov.rimStrength;
-            cfg.rimPower          = ov.rimPower;
-            cfg.microBumpStrength = ov.microBumpStrength;
-            cfg.SaveLightingSettings();
-            m_lightingSavedNotice = true;
-        }
-        if (m_lightingSavedNotice) {
-            ImGui::SameLine();
-            ImGui::TextUnformatted("Saved!");
-        }
-
-        ImGui::SeparatorText("Ray Tracing (DXR 1.1)");
-        if (stats.dxrTier >= 2) {
-            ImGui::TextColored(ImVec4(0.45f, 1.0f, 0.55f, 1.0f),
-                               "DXR 1.1 Active | BLAS: %u | TLAS Instances: %u | Dyn Lights: %u",
-                               stats.rtBlasCount, stats.rtTlasInstances, stats.rtDynamicLights);
-            bool rtChanged = false;
-            rtChanged |= ImGui::Checkbox("Enable DXR 1.1 Ray Tracing", &ov.rtEnabled);
-            rtChanged |= ImGui::Checkbox("RT Shadows", &ov.rtShadows);
-            ImGui::SameLine();
-            rtChanged |= ImGui::Checkbox("RT Ambient Occlusion", &ov.rtAO);
-            rtChanged |= ImGui::Checkbox("RT Hull Reflections", &ov.rtReflections);
-            ImGui::SameLine();
-            rtChanged |= ImGui::Checkbox("RT Dynamic Lights", &ov.rtDynamicLights);
-
-            if (ov.rtShadows) {
-                rtChanged |= ImGui::SliderFloat("RT Shadow Strength", &ov.rtShadowStrength, 0.0f, 1.0f, "%.2f");
-                rtChanged |= ImGui::SliderFloat("RT Shadow Softness", &ov.rtShadowSoftness, 0.0f, 0.10f, "%.3f");
-                rtChanged |= ImGui::SliderInt("RT Shadow Samples", &ov.rtShadowSamples, 1, 4);
+        if (ImGui::CollapsingHeader("Display & UI Scaling")) {
+            static const char* kBackendLabels[] = { "DX12 (64-bit DXR)", "DX12 (32-bit)", "DX11" };
+            static const char* kBackendIds[]    = { "DX12_64", "DX12", "DX11" };
+            int backendIdx = 0;
+            if (Config::Get().backend == "DX12") backendIdx = 1;
+            else if (Config::Get().backend == "DX11") backendIdx = 2;
+            if (ImGui::Combo("Backend", &backendIdx, kBackendLabels, IM_ARRAYSIZE(kBackendLabels))) {
+                Config::Get().backend = kBackendIds[backendIdx];
+                m_backendChangedNotice = true;
+                m_savedNotice = false;
             }
-            if (ov.rtAO) {
-                rtChanged |= ImGui::SliderFloat("RTAO Strength", &ov.rtAOStrength, 0.0f, 1.0f, "%.2f");
-                rtChanged |= ImGui::SliderFloat("RTAO Radius", &ov.rtAORadius, 1.0f, 100.0f, "%.1f");
-                rtChanged |= ImGui::SliderInt("RTAO Samples", &ov.rtAOSamples, 1, 8);
+            if (m_backendChangedNotice) {
+                ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Restart game after switching backend");
             }
-            if (ov.rtReflections) {
-                rtChanged |= ImGui::SliderFloat("RT Reflection Strength", &ov.rtReflectionStrength, 0.0f, 2.0f, "%.2f");
-            }
-            if (ov.rtDynamicLights) {
-                rtChanged |= ImGui::SliderFloat("RT Dyn Light Intensity", &ov.rtDynLightStrength, 0.0f, 2.5f, "%.2f");
-            }
-
-            static const char* kRtDebugLabels[] = {
-                "Off (Final)", "Shadows Only", "RTAO Only", "RT Reflections Only", "RT Dynamic Lights Only"
+            static const char* kScaleLabels[] = {
+                "Auto (1080p ref)", "1.0x (Native)", "1.5x", "2.0x", "2.5x", "3.0x"
             };
-            ImGui::Combo("RT Debug View", &ov.rtDebugView, kRtDebugLabels, IM_ARRAYSIZE(kRtDebugLabels));
-
-            if (rtChanged) {
-                m_rtSavedNotice = false;
+            static const float kScaleValues[] = { 0.0f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f };
+            if (ImGui::Combo("UI Scale", &m_scalePresetIdx, kScaleLabels, IM_ARRAYSIZE(kScaleLabels))) {
+                Config::Get().uiScale = kScaleValues[m_scalePresetIdx];
+                EngineHooks::RequestDisplayReapply();
+                m_savedNotice = false;
             }
-            if (ImGui::Button("Reset RT")) {
-                ov.rtEnabled            = true;
-                ov.rtShadows            = true;
-                ov.rtAO                 = true;
-                ov.rtReflections        = true;
-                ov.rtDynamicLights      = true;
-                ov.rtShadowSamples      = 2;
-                ov.rtAOSamples          = 2;
-                ov.rtDebugView          = 0;
-                ov.rtShadowStrength     = 0.85f;
-                ov.rtShadowSoftness     = 0.025f;
-                ov.rtAOStrength         = 0.65f;
-                ov.rtAORadius           = 15.0f;
-                ov.rtReflectionStrength = 0.55f;
-                ov.rtDynLightStrength   = 1.00f;
-                m_rtSavedNotice = false;
+            static const char* kMsaaLabels[] = { "Off (1x)", "2x MSAA", "4x MSAA", "8x MSAA" };
+            static constexpr uint32_t kMsaaValues[] = { 1, 2, 4, 8 };
+            int msaaIdx = 0;
+            if (ov.msaaSamples >= 8) msaaIdx = 3;
+            else if (ov.msaaSamples >= 4) msaaIdx = 2;
+            else if (ov.msaaSamples >= 2) msaaIdx = 1;
+            if (ImGui::Combo("MSAA", &msaaIdx, kMsaaLabels, IM_ARRAYSIZE(kMsaaLabels))) {
+                ov.msaaSamples = kMsaaValues[msaaIdx];
+                Config::Get().msaaSamples = ov.msaaSamples;
+                m_savedNotice = false;
+            }
+            if (ImGui::Button("Save Display")) {
+                auto& cfg = Config::Get();
+                cfg.uiScale = kScaleValues[m_scalePresetIdx];
+                cfg.msaaSamples = ov.msaaSamples;
+                cfg.SaveDisplaySettings();
+                m_savedNotice = true;
             }
             ImGui::SameLine();
-            if (ImGui::Button("Save RT to sw_dx11.ini")) {
+            if (ImGui::Button("Reset Auto")) {
                 auto& cfg = Config::Get();
-                cfg.rtEnabled            = ov.rtEnabled;
-                cfg.rtShadows            = ov.rtShadows;
-                cfg.rtAO                 = ov.rtAO;
-                cfg.rtReflections        = ov.rtReflections;
-                cfg.rtDynamicLights      = ov.rtDynamicLights;
-                cfg.rtShadowSamples      = ov.rtShadowSamples;
-                cfg.rtAOSamples          = ov.rtAOSamples;
-                cfg.rtShadowStrength     = ov.rtShadowStrength;
-                cfg.rtShadowSoftness     = ov.rtShadowSoftness;
-                cfg.rtAOStrength         = ov.rtAOStrength;
-                cfg.rtAORadius           = ov.rtAORadius;
-                cfg.rtReflectionStrength = ov.rtReflectionStrength;
-                cfg.rtDynLightStrength   = ov.rtDynLightStrength;
-                cfg.SaveRTSettings();
-                m_rtSavedNotice = true;
+                cfg.renderWidth = 0;
+                cfg.renderHeight = 0;
+                cfg.borderlessWindowed = true;
+                cfg.uiScale = 0.0f;
+                m_scalePresetIdx = 0;
+                cfg.SaveDisplaySettings();
+                EngineHooks::RequestDisplayReapply();
+                m_savedNotice = true;
             }
-            if (m_rtSavedNotice) {
+            if (m_savedNotice) {
                 ImGui::SameLine();
                 ImGui::TextUnformatted("Saved!");
             }
-        } else {
-            ImGui::TextDisabled("DXR 1.1 requires 64-bit DX12 Bridge backend (DX12_64)");
         }
 
-        ImGui::SeparatorText("HD Texture Overrides");
-        {
+        if (ImGui::CollapsingHeader("Input & Mouse Fix")) {
+            auto& cfg = Config::Get();
+            const InputFixStats inSt = EngineHooks::GetInputFixStats();
+            if (inSt.di8HooksActive) {
+                ImGui::TextColored(ImVec4(0.45f, 1.0f, 0.55f, 1.0f),
+                                   "DI8 Hooks: Active | Buf: %u | Smooth: %.0f Hz",
+                                   inSt.bufferSize, inSt.smoothCursorActive ? inSt.cursorUpdateHz : 0.0f);
+            } else {
+                ImGui::TextDisabled("DI8 Hooks: Waiting for DirectInput8Create");
+            }
+            ImGui::Text("Overflows Prevented: %llu | Coalesced: %llu | Peak Q: %u",
+                        static_cast<unsigned long long>(inSt.overflowsPrevented),
+                        static_cast<unsigned long long>(inSt.eventsCoalesced),
+                        inSt.peakQueueDepth);
+            bool inChanged = false;
+            inChanged |= ImGui::Checkbox("Fix Input Buffer Overflow (2048 + Coalesce)", &cfg.fixInputOverflow);
+            inChanged |= ImGui::Checkbox("Smooth High-FPS Cursor", &cfg.smoothCursor);
+            if (inChanged) {
+                m_inputSavedNotice = false;
+            }
+            if (ImGui::Button("Save Input")) {
+                cfg.SaveInputSettings();
+                m_inputSavedNotice = true;
+            }
+            if (m_inputSavedNotice) {
+                ImGui::SameLine();
+                ImGui::TextUnformatted("Saved!");
+            }
+        }
+
+        if (ImGui::CollapsingHeader("Ray Tracing (DXR 1.1)")) {
+            if (stats.dxrTier >= 2) {
+                ImGui::TextColored(ImVec4(0.45f, 1.0f, 0.55f, 1.0f),
+                                   "DXR 1.1 Active | BLAS: %u | TLAS: %u | DynLights: %u",
+                                   stats.rtBlasCount, stats.rtTlasInstances, stats.rtDynamicLights);
+                bool rtChanged = false;
+                rtChanged |= ImGui::Checkbox("Enable DXR 1.1 Ray Tracing", &ov.rtEnabled);
+                rtChanged |= ImGui::Checkbox("RT Shadows", &ov.rtShadows);
+                ImGui::SameLine();
+                rtChanged |= ImGui::Checkbox("RT AO", &ov.rtAO);
+                rtChanged |= ImGui::Checkbox("RT Reflections", &ov.rtReflections);
+                ImGui::SameLine();
+                rtChanged |= ImGui::Checkbox("RT Dyn Lights", &ov.rtDynamicLights);
+
+                if (ov.rtShadows) {
+                    rtChanged |= ImGui::SliderFloat("RT Shadow Strength", &ov.rtShadowStrength, 0.0f, 1.0f, "%.2f");
+                    rtChanged |= ImGui::SliderFloat("RT Shadow Softness", &ov.rtShadowSoftness, 0.0f, 0.10f, "%.3f");
+                    rtChanged |= ImGui::SliderInt("RT Shadow Samples", &ov.rtShadowSamples, 1, 4);
+                }
+                if (ov.rtAO) {
+                    rtChanged |= ImGui::SliderFloat("RTAO Strength", &ov.rtAOStrength, 0.0f, 1.0f, "%.2f");
+                    rtChanged |= ImGui::SliderFloat("RTAO Radius", &ov.rtAORadius, 1.0f, 100.0f, "%.1f");
+                    rtChanged |= ImGui::SliderInt("RTAO Samples", &ov.rtAOSamples, 1, 8);
+                }
+                if (ov.rtReflections) {
+                    rtChanged |= ImGui::SliderFloat("RT Reflection Strength", &ov.rtReflectionStrength, 0.0f, 2.0f, "%.2f");
+                }
+                if (ov.rtDynamicLights) {
+                    rtChanged |= ImGui::SliderFloat("RT Dyn Light Intensity", &ov.rtDynLightStrength, 0.0f, 2.5f, "%.2f");
+                }
+
+                static const char* kRtDebugLabels[] = {
+                    "Off (Final)", "Shadows Only", "RTAO Only", "RT Reflections Only", "RT Dynamic Lights Only"
+                };
+                ImGui::Combo("RT Debug View", &ov.rtDebugView, kRtDebugLabels, IM_ARRAYSIZE(kRtDebugLabels));
+
+                if (rtChanged) {
+                    m_rtSavedNotice = false;
+                }
+                if (ImGui::Button("Reset RT")) {
+                    ov.rtEnabled            = true;
+                    ov.rtShadows            = true;
+                    ov.rtAO                 = true;
+                    ov.rtReflections        = true;
+                    ov.rtDynamicLights      = true;
+                    ov.rtShadowSamples      = 2;
+                    ov.rtAOSamples          = 2;
+                    ov.rtDebugView          = 0;
+                    ov.rtShadowStrength     = 0.85f;
+                    ov.rtShadowSoftness     = 0.025f;
+                    ov.rtAOStrength         = 0.65f;
+                    ov.rtAORadius           = 15.0f;
+                    ov.rtReflectionStrength = 0.55f;
+                    ov.rtDynLightStrength   = 1.00f;
+                    m_rtSavedNotice = false;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Save RT")) {
+                    auto& cfg = Config::Get();
+                    cfg.rtEnabled            = ov.rtEnabled;
+                    cfg.rtShadows            = ov.rtShadows;
+                    cfg.rtAO                 = ov.rtAO;
+                    cfg.rtReflections        = ov.rtReflections;
+                    cfg.rtDynamicLights      = ov.rtDynamicLights;
+                    cfg.rtShadowSamples      = ov.rtShadowSamples;
+                    cfg.rtAOSamples          = ov.rtAOSamples;
+                    cfg.rtShadowStrength     = ov.rtShadowStrength;
+                    cfg.rtShadowSoftness     = ov.rtShadowSoftness;
+                    cfg.rtAOStrength         = ov.rtAOStrength;
+                    cfg.rtAORadius           = ov.rtAORadius;
+                    cfg.rtReflectionStrength = ov.rtReflectionStrength;
+                    cfg.rtDynLightStrength   = ov.rtDynLightStrength;
+                    cfg.SaveRTSettings();
+                    m_rtSavedNotice = true;
+                }
+                if (m_rtSavedNotice) {
+                    ImGui::SameLine();
+                    ImGui::TextUnformatted("Saved!");
+                }
+            } else {
+                ImGui::TextDisabled("DXR 1.1 requires 64-bit DX12 Bridge backend (DX12_64)");
+            }
+        }
+
+        if (ImGui::CollapsingHeader("HDR & Bloom")) {
+            bool hdrChanged = false;
+            hdrChanged |= ImGui::Checkbox("Enable HDR & Bloom", &ov.hdrBloomEnabled);
+            static const char* kToneMapLabels[] = {
+                "ACES Filmic", "Reinhard Luminance", "Neutral (SDR + Bloom)"
+            };
+            hdrChanged |= ImGui::Combo("Tone Mapping", &ov.toneMapMode, kToneMapLabels, IM_ARRAYSIZE(kToneMapLabels));
+            hdrChanged |= ImGui::SliderFloat("Bloom Intensity", &ov.bloomIntensity, 0.0f, 2.0f, "%.2f");
+            hdrChanged |= ImGui::SliderFloat("Bloom Threshold", &ov.bloomThreshold, 0.0f, 3.0f, "%.2f");
+            hdrChanged |= ImGui::SliderFloat("Bloom Soft Knee", &ov.bloomKnee, 0.0f, 1.0f, "%.2f");
+            hdrChanged |= ImGui::SliderFloat("Additive HDR Boost", &ov.additiveHdrBoost, 1.0f, 6.0f, "%.2fx");
+            hdrChanged |= ImGui::SliderFloat("Exposure", &ov.exposure, 0.5f, 2.0f, "%.2f");
+            if (hdrChanged) {
+                m_hdrSavedNotice = false;
+            }
+            if (ImGui::Button("Reset HDR")) {
+                ov.hdrBloomEnabled = true;
+                ov.toneMapMode = 0;
+                ov.bloomIntensity = 0.45f;
+                ov.bloomThreshold = 0.85f;
+                ov.bloomKnee = 0.50f;
+                ov.additiveHdrBoost = 2.50f;
+                ov.exposure = 1.00f;
+                m_hdrSavedNotice = false;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Save HDR")) {
+                auto& cfg = Config::Get();
+                cfg.hdrBloomEnabled  = ov.hdrBloomEnabled;
+                cfg.toneMapMode      = ov.toneMapMode;
+                cfg.bloomIntensity   = ov.bloomIntensity;
+                cfg.bloomThreshold   = ov.bloomThreshold;
+                cfg.bloomKnee        = ov.bloomKnee;
+                cfg.additiveHdrBoost = ov.additiveHdrBoost;
+                cfg.exposure         = ov.exposure;
+                cfg.SaveHDRSettings();
+                m_hdrSavedNotice = true;
+            }
+            if (m_hdrSavedNotice) {
+                ImGui::SameLine();
+                ImGui::TextUnformatted("Saved!");
+            }
+        }
+
+        if (ImGui::CollapsingHeader("Lighting & Materials")) {
+            bool lightChanged = false;
+            lightChanged |= ImGui::Checkbox("Per-Pixel Lighting & Remaster Materials", &ov.perPixelLighting);
+            lightChanged |= ImGui::SliderFloat("Metallic Specular", &ov.specularStrength, 0.0f, 2.0f, "%.2f");
+            lightChanged |= ImGui::SliderFloat("Specular Sharpness", &ov.specularPower, 8.0f, 128.0f, "%.0f");
+            lightChanged |= ImGui::SliderFloat("Fresnel Rim-Light", &ov.rimStrength, 0.0f, 1.5f, "%.2f");
+            lightChanged |= ImGui::SliderFloat("Rim Falloff", &ov.rimPower, 1.5f, 8.0f, "%.1f");
+            lightChanged |= ImGui::SliderFloat("Hull Micro-Bump", &ov.microBumpStrength, 0.0f, 1.5f, "%.2f");
+            if (lightChanged) {
+                m_lightingSavedNotice = false;
+            }
+            if (ImGui::Button("Reset Lighting")) {
+                ov.perPixelLighting  = true;
+                ov.specularStrength  = 0.45f;
+                ov.specularPower     = 40.0f;
+                ov.rimStrength       = 0.28f;
+                ov.rimPower          = 3.50f;
+                ov.microBumpStrength = 0.30f;
+                m_lightingSavedNotice = false;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Save Lighting")) {
+                auto& cfg = Config::Get();
+                cfg.perPixelLighting  = ov.perPixelLighting;
+                cfg.specularStrength  = ov.specularStrength;
+                cfg.specularPower     = ov.specularPower;
+                cfg.rimStrength       = ov.rimStrength;
+                cfg.rimPower          = ov.rimPower;
+                cfg.microBumpStrength = ov.microBumpStrength;
+                cfg.SaveLightingSettings();
+                m_lightingSavedNotice = true;
+            }
+            if (m_lightingSavedNotice) {
+                ImGui::SameLine();
+                ImGui::TextUnformatted("Saved!");
+            }
+        }
+
+        if (ImGui::CollapsingHeader("HD Texture Overrides")) {
             auto& cfg = Config::Get();
             if (!m_texPathInitialized) {
                 std::strncpy(m_texOverrideDirBuf, cfg.textureOverrideDir.c_str(), sizeof(m_texOverrideDirBuf) - 1);
@@ -551,7 +573,7 @@ void DebugOverlay::Render() {
             const TextureOverrideStats texSt = TextureOverrideManager::Get().GetStats();
             if (texSt.enabled && texSt.dirExists && texSt.indexedFiles > 0) {
                 ImGui::TextColored(ImVec4(0.45f, 1.0f, 0.55f, 1.0f),
-                                   "Active | Indexed: %u .dds | Overridden: %u | Hits: %u | Failed: %u",
+                                   "Active | %u .dds | Overridden: %u | Hits: %u | Fail: %u",
                                    texSt.indexedFiles, texSt.activeOverrides, texSt.totalHits, texSt.failedLoads);
             } else if (!texSt.enabled) {
                 ImGui::TextDisabled("Disabled in [Textures]");
@@ -582,14 +604,14 @@ void DebugOverlay::Render() {
             if (texChanged) {
                 m_texSavedNotice = false;
             }
-            if (ImGui::Button("Rescan Folder")) {
+            if (ImGui::Button("Rescan")) {
                 cfg.textureOverrideDir = m_texOverrideDirBuf;
                 TextureOverrideManager::Get().ReloadIndex();
                 ProxyTexture9::RequestRefreshAllOverrides();
                 m_texSavedNotice = false;
             }
             ImGui::SameLine();
-            if (ImGui::Button("Save Textures to sw_dx11.ini")) {
+            if (ImGui::Button("Save Textures")) {
                 cfg.textureOverrideDir = m_texOverrideDirBuf;
                 cfg.SaveTextureSettings();
                 if (cfg.enableTextureOverrides) {
@@ -604,13 +626,34 @@ void DebugOverlay::Render() {
             }
         }
 
+        if (ImGui::CollapsingHeader("Render & Pass Debug")) {
+            ImGui::Text("3D Pass: %u draws | %u tris", stats.drawCalls3D, stats.triangles3D);
+            ImGui::Text("UI Pass: %u draws | %u tris | Tex: %u",
+                        stats.drawCallsUI, stats.trianglesUI, stats.activeTextureCount);
+            ImGui::Checkbox("Show 3D", &ov.show3D);
+            ImGui::SameLine();
+            ImGui::Checkbox("Show UI", &ov.showUI);
+            ImGui::Checkbox("Wireframe", &ov.wireframe);
+            ImGui::SameLine();
+            ImGui::Checkbox("VSync", &ov.vsync);
+            ImGui::Checkbox("No Light", &ov.disableLighting);
+            ImGui::SameLine();
+            ImGui::Checkbox("No Fog", &ov.disableFog);
+            ImGui::Checkbox("No AlphaTest", &ov.disableAlphaTest);
+
+            int aniso = static_cast<int>(ov.forceAnisotropy);
+            if (ImGui::SliderInt("Anisotropy", &aniso, 1, 16)) {
+                ov.forceAnisotropy = static_cast<uint32_t>(aniso);
+            }
+        }
+
         if (ImGui::CollapsingHeader("Texture Inspector")) {
             ImGui::InputText("Filter", m_texFilter, sizeof(m_texFilter));
             auto texList = m_backend->GetTextureList();
-            if (ImGui::BeginTable("TexTable", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY, ImVec2(0, 180.f * m_uiScale))) {
-                ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 40.f * m_uiScale);
-                ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed, 85.f * m_uiScale);
-                ImGui::TableSetupColumn("Mips", ImGuiTableColumnFlags_WidthFixed, 40.f * m_uiScale);
+            if (ImGui::BeginTable("TexTable", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY, ImVec2(0, 140.f * m_uiScale))) {
+                ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 36.f * m_uiScale);
+                ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed, 78.f * m_uiScale);
+                ImGui::TableSetupColumn("Mips", ImGuiTableColumnFlags_WidthFixed, 36.f * m_uiScale);
                 ImGui::TableSetupColumn("VFS Path");
                 ImGui::TableHeadersRow();
                 for (const auto& t : texList) {
@@ -627,7 +670,7 @@ void DebugOverlay::Render() {
 
         if (ImGui::CollapsingHeader("Recent Logs")) {
             auto lines = Logger::GetRecentLines();
-            if (ImGui::BeginChild("LogScroll", ImVec2(0, 160.f * m_uiScale), true)) {
+            if (ImGui::BeginChild("LogScroll", ImVec2(0, 140.f * m_uiScale), true)) {
                 for (const auto& l : lines) {
                     ImGui::TextUnformatted(l.c_str());
                 }

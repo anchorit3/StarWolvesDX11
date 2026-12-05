@@ -35,8 +35,11 @@ Because 32-bit x86 GPU drivers intentionally disable hardware DirectX Raytracing
   - Automatically detects **Star Wolves (2004)** (`StarWolves.exe`), **Star Wolves 2 (2006)** (`Star Wolves 2.exe`), and **Star Wolves 3: Civil War (2009)** (`sw3cw.exe`).
   - Hooks the `Layer 0x17` constructor on **SW1** and **SW2** to initialize the uninitialized `m_bUpdate` flag (`+0x1C`), fixing frozen lasers/projectiles without compatibility mode.
   - Performs a deferred runtime hook scan for **Star Wolves 3: Civil War** after SteamStub unpacks `.text` in RAM (triggered on `Direct3DCreate9`).
+- **High-Polling-Rate Mouse/Keyboard Fix & Smooth High-FPS Cursor (`[Input]`)**:
+  - Universally expands DirectInput8 `DIPROP_BUFFERSIZE` from `64`/`16` to `2048` events, drains & coalesces consecutive mouse axis deltas (preserving exact click/key ordering), and normalizes `DI_BUFFEROVERFLOW` (`0x1`) to `S_OK` so `1000 Hz+` mice never lag, drift, or drop clicks/keypresses across **SW1**, **SW2**, and **SW3**.
+  - Updates the original in-game cursor smoothly every rendered frame (decoupled from the ~30 Hz logic tick) in both Borderless and Windowed modes without altering 30 Hz game timing or breaking RMB/MMB camera rotation.
 - **Dear ImGui Debug Overlay (`F11`)**:
-  - Press **F11** to toggle live stats (backend, DXR 1.1 BLAS/TLAS/DynLights counters, FPS, pass breakdown), Backend/UI Scale/MSAA selectors, HDR/Bloom/Lighting/RT sliders, texture VFS inspector, and logs.
+  - Press **F11** for a compact overlay organized into collapsible sections (`Display & UI Scaling`, `Input & Mouse Fix`, `Ray Tracing`, `HDR & Bloom`, `Lighting & Materials`, `HD Texture Overrides`, `Render & Pass Debug`, `Texture Inspector`, and `Recent Logs`) with live input fix and DXR 1.1 diagnostics.
   - Hold **Shift** while the overlay is open to interact with ImGui; click-through when Shift is not held.
   - Includes universal `DirectInput8` COM fallback (`DISCL_NONEXCLUSIVE` + mouse click swallowing) and Win32 cursor/wheel fallback so **Shift + F11** clicking works seamlessly across all three games (including `sw3cw.exe`).
 
@@ -44,9 +47,9 @@ Because 32-bit x86 GPU drivers intentionally disable hardware DirectX Raytracing
 
 | Game | Executable | Features & Fixes |
 | --- | --- | --- |
-| **Star Wolves (2004)** | `StarWolves.exe` | Full DX12+DXR 1.1, 4K Borderless + Options unlock, `Layer 0x17` fix, HD `.dds` overrides |
-| **Star Wolves 2 (2006)** | `Star Wolves 2.exe` | Full DX12+DXR 1.1, 4K Borderless + Options unlock, `Layer 0x17` fix, HD `.dds` overrides |
-| **Star Wolves 3: Civil War (2009)** | `sw3cw.exe` | Full DX12+DXR 1.1, 4K Borderless + Options unlock, deferred SteamStub runtime hooks, DirectInput8/Win32 `F11` input, HD `.dds` overrides |
+| **Star Wolves (2004)** | `StarWolves.exe` | Full DX12+DXR 1.1, 4K Borderless + Options unlock, `Layer 0x17` fix, DI8 overflow fix + smooth high-FPS cursor, HD `.dds` overrides |
+| **Star Wolves 2 (2006)** | `Star Wolves 2.exe` | Full DX12+DXR 1.1, 4K Borderless + Options unlock, `Layer 0x17` fix, DI8 overflow fix + smooth high-FPS cursor, HD `.dds` overrides |
+| **Star Wolves 3: Civil War (2009)** | `sw3cw.exe` | Full DX12+DXR 1.1, 4K Borderless + Options unlock, deferred SteamStub runtime hooks, DI8 overflow fix & `F11` Win32/COM input, HD `.dds` overrides |
 
 ## Installation (From GitHub Release ZIP)
 
@@ -115,14 +118,20 @@ RTDynLightStrength=1.00
 EnableTextureOverrides=0
 TextureOverrideDir=textures_hd
 OverrideInterfaceTextures=1
+
+[Input]
+FixInputOverflow=1
+SmoothCursor=1
 ```
 
 - `Backend`: `DX12_64` (64-bit DX12+DXR bridge), `DX12` (32-bit DX12), or `DX11`.
 - `RenderWidth` / `RenderHeight`: `0` uses the monitor's native resolution in Borderless mode.
 - `UIScale`: `0.0` = Auto (`physH / 1080.0` when height > 1080), or set a manual multiplier (`1.0`, `1.5`, `2.0`, `2.5`, `3.0`).
-- `OverlayScale`: `0.0` = Auto-scales the **F11** ImGui overlay to display height.
+- `OverlayScale`: `0.0` = Auto-scales the compact **F11** ImGui overlay to display height.
 - `EnableTextureOverrides`: `0` *(default, disabled)* or `1` *(enabled)* — toggled live in **F11** (`HD Texture Overrides`).
 - `TextureOverrideDir`: Relative (to the Star Wolves folder, default `textures_hd`) or absolute path to loose `.dds` overrides matching `Data\Texture\...` paths.
+- `FixInputOverflow`: `1` *(default)* raises DirectInput8 buffers to `2048`, coalesces mouse axis deltas, and prevents `DI_BUFFEROVERFLOW` event drops on `1000 Hz+` mice.
+- `SmoothCursor`: `1` *(default)* updates the game's cursor position every rendered frame (decoupled from the 30 Hz logic tick).
 
 ## Optional HD Texture Packs (Selective DDS Overrides)
 
@@ -177,9 +186,9 @@ HD texture overrides are **disabled by default** (`EnableTextureOverrides=0`), s
    ```
 3. Build a clean GitHub Release `.zip` package into `dist\`:
    ```bat
-   scripts\package_release.bat v1.1.0
+   scripts\package_release.bat v1.1.1
    ```
-   Output: `dist\StarWolvesDX12_DXR_v1.1.0.zip` (plus SHA-256 checksum).
+   Output: `dist\StarWolvesDX12_DXR_v1.1.1.zip` (plus SHA-256 checksum).
 4. Restore original backed-up DXVK files:
    ```bat
    scripts\restore_dxvk.bat
