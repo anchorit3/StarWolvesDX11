@@ -182,7 +182,7 @@ private:
     bool CreateSwapChainResources(uint32_t width, uint32_t height);
     bool RecreateSceneTargets(uint32_t width, uint32_t height);
     uint32_t ResolveSupportedMSAA(uint32_t requested) const;
-    void ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bool windowed);
+    void ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bool windowed, bool preservePos = false);
 
     DXGI_FORMAT GetSceneRTVFormat() const;
     uint32_t GetSceneSampleCount() const;

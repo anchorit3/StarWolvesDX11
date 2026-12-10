@@ -73,7 +73,7 @@ private:
     };
 
     bool InitPresenterDX12();
-    void ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bool windowed);
+    void ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bool windowed, bool preservePos = false);
     void CreateBackBufferRTVs();
     D3D12_CPU_DESCRIPTOR_HANDLE GetRtvCpu(uint32_t slot) const;
     bool OpenSharedHostObjects();

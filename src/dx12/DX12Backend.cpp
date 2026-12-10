@@ -435,7 +435,7 @@ void DX12Backend::TransitionResource(ID3D12Resource* res, D3D12_RESOURCE_STATES&
     curState = newState;
 }
 
-void DX12Backend::ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bool windowed) {
+void DX12Backend::ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bool windowed, bool preservePos) {
     if (!hwnd) return;
     if (!windowed) {
         HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -471,6 +471,14 @@ void DX12Backend::ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bo
     AdjustWindowRect(&rc, style, FALSE);
     const int winW = rc.right - rc.left;
     const int winH = rc.bottom - rc.top;
+
+    if (preservePos) {
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, winW, winH,
+                     SWP_NOMOVE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        SW_LOG_INFO("DX12 Preserved Windowed position on resize window=%dx%d (render=%ux%u)",
+                    winW, winH, width, height);
+        return;
+    }
 
     HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{sizeof(mi)};
@@ -1109,6 +1117,7 @@ bool DX12Backend::Resize(uint32_t width, uint32_t height, uint32_t virtualWidth,
     }
     WaitForGpu();
 
+    const bool wasWindowed = m_windowed;
     m_width = width;
     m_height = height;
     m_virtualWidth = virtualWidth > 0 ? virtualWidth : m_width;
@@ -1123,7 +1132,7 @@ bool DX12Backend::Resize(uint32_t width, uint32_t height, uint32_t virtualWidth,
     m_hdrTex.Reset();
     m_depthTex.Reset();
 
-    ApplyWindowMode(m_hwnd, width, height, windowed);
+    ApplyWindowMode(m_hwnd, width, height, windowed, wasWindowed && windowed);
 
     UINT flags = m_allowTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
     HRESULT hr = m_swapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, flags);

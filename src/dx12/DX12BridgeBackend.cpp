@@ -75,7 +75,7 @@ void DX12BridgeBackend::WaitForGpu() {
     }
 }
 
-void DX12BridgeBackend::ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bool windowed) {
+void DX12BridgeBackend::ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bool windowed, bool preservePos) {
     if (!hwnd) return;
     if (!windowed) {
         HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -109,6 +109,12 @@ void DX12BridgeBackend::ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t heig
     AdjustWindowRect(&rc, style, FALSE);
     const int winW = rc.right - rc.left;
     const int winH = rc.bottom - rc.top;
+
+    if (preservePos) {
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, winW, winH,
+                     SWP_NOMOVE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        return;
+    }
 
     HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{sizeof(mi)};
@@ -454,6 +460,7 @@ bool DX12BridgeBackend::Resize(uint32_t width, uint32_t height, uint32_t virtual
     if (!m_swapChain || width == 0 || height == 0 || m_hostBroken) return false;
 
     WaitForGpu();
+    const bool wasWindowed = m_windowed;
     m_width = width;
     m_height = height;
     m_virtualWidth = virtualWidth > 0 ? virtualWidth : m_width;
@@ -473,7 +480,7 @@ bool DX12BridgeBackend::Resize(uint32_t width, uint32_t height, uint32_t virtual
     if (!FlushToHost(false)) return false;
 
     ReopenSharedTextureFromHeader();
-    ApplyWindowMode(m_hwnd, m_width, m_height, m_windowed);
+    ApplyWindowMode(m_hwnd, m_width, m_height, m_windowed, wasWindowed && windowed);
 
     UINT flags = m_allowTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
     HRESULT hr = m_swapChain->ResizeBuffers(0, m_width, m_height, DXGI_FORMAT_UNKNOWN, flags);

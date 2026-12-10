@@ -125,6 +125,7 @@ uint8_t g_origRenderCallBytes[5] = {};
 bool g_renderCallPatched = false;
 std::atomic<void*> g_diMouseDevice{nullptr};
 std::atomic<void*> g_diKeyboardDevice{nullptr};
+std::atomic<HWND>  g_diHwnd{nullptr};
 
 constexpr GUID kGuidSysMouse = {
     0x6F1D2B60u, 0xD5A0u, 0x11CFu, { 0xBFu, 0xC7u, 0x44u, 0x45u, 0x53u, 0x54u, 0x00u, 0x00u }
@@ -361,11 +362,14 @@ HRESULT __stdcall Hook_DIDev_SetProperty(void* self, const void* rguidProp, cons
 }
 
 HRESULT __stdcall Hook_DIDev_SetCooperativeLevel(void* self, HWND hwnd, DWORD flags) {
+    if (hwnd) {
+        g_diHwnd.store(hwnd, std::memory_order_release);
+    }
     const DWORD origFlags = flags;
-    if (Config::Get().borderlessWindowed && (flags & 0x1u)) {
-        flags = (flags & ~0x1u) | 0x2u; // DISCL_EXCLUSIVE -> DISCL_NONEXCLUSIVE
-        SW_LOG_INFO("COM DirectInput8 dev %p SetCooperativeLevel adjusted 0x%lX -> 0x%lX (Borderless)",
-                    self, origFlags, flags);
+    if (flags & 0x1u) {
+        flags = (flags & ~0x1u) | 0x2u; // DISCL_EXCLUSIVE -> DISCL_NONEXCLUSIVE (Borderless & Windowed)
+        SW_LOG_INFO("COM DirectInput8 dev %p SetCooperativeLevel adjusted 0x%lX -> 0x%lX (%s)",
+                    self, origFlags, flags, Config::Get().borderlessWindowed ? "Borderless" : "Windowed");
     }
     return g_origDIDevSetCoop(self, hwnd, flags);
 }
@@ -553,10 +557,10 @@ void* __fastcall Hook_Layer17Ctor(void* ecx, void*, void* sceneMgr) {
 
 int __fastcall Hook_SetDeviceCoopLevel(void* ecx, void*, int deviceId, uint32_t flags) {
     const uint32_t origFlags = flags;
-    if (Config::Get().borderlessWindowed && (flags & 0x1u)) {
-        flags = (flags & ~0x1u) | 0x2u; // DISCL_EXCLUSIVE -> DISCL_NONEXCLUSIVE
-        SW_LOG_INFO("DirectInput8 device %d coop level adjusted 0x%X -> 0x%X (Borderless)",
-                    deviceId, origFlags, flags);
+    if (flags & 0x1u) {
+        flags = (flags & ~0x1u) | 0x2u; // DISCL_EXCLUSIVE -> DISCL_NONEXCLUSIVE (Borderless & Windowed)
+        SW_LOG_INFO("DirectInput8 device %d coop level adjusted 0x%X -> 0x%X (%s)",
+                    deviceId, origFlags, flags, Config::Get().borderlessWindowed ? "Borderless" : "Windowed");
     }
     return g_origSetDeviceCoopLevel(ecx, deviceId, flags);
 }
@@ -594,7 +598,33 @@ uint32_t __fastcall Hook_InputPoll(void* ecx, void*, int deviceId, float dt) {
 
         const bool swallow = DebugOverlay::HandleDirectInputMouse(
             virtX, virtY, (*lmb < 0), (*rmb < 0), (*mmb < 0), wheelNotches);
-        if (swallow) {
+
+        bool swallowOutsideClient = false;
+        if (g_activeBorderless.load(std::memory_order_acquire) == 0) {
+            HWND hwnd = g_diHwnd.load(std::memory_order_acquire);
+            if (hwnd && IsWindow(hwnd)) {
+                static bool s_btnStartedInClient = false;
+                const bool anyBtnDown = (*lmb < 0) || (*rmb < 0) || (*mmb < 0);
+                if (GetForegroundWindow() != hwnd) {
+                    s_btnStartedInClient = false;
+                    swallowOutsideClient = true;
+                } else {
+                    POINT pt{};
+                    RECT rc{};
+                    if (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt) && GetClientRect(hwnd, &rc)) {
+                        const bool inClient = (PtInRect(&rc, pt) != FALSE);
+                        if (!anyBtnDown) {
+                            s_btnStartedInClient = inClient;
+                        }
+                        if (!inClient && !s_btnStartedInClient) {
+                            swallowOutsideClient = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (swallow || swallowOutsideClient) {
             *lmb = 0;
             *rmb = 0;
             *mmb = 0;

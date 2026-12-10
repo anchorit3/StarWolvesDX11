@@ -195,7 +195,7 @@ bool DX11Backend::QueryAdapterModes(std::vector<std::pair<uint32_t, uint32_t>>& 
     return !outModes.empty();
 }
 
-void DX11Backend::ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bool windowed) {
+void DX11Backend::ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bool windowed, bool preservePos) {
     if (!hwnd) return;
     if (!windowed) {
         HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -231,6 +231,14 @@ void DX11Backend::ApplyWindowMode(HWND hwnd, uint32_t width, uint32_t height, bo
     AdjustWindowRect(&rc, style, FALSE);
     const int winW = rc.right - rc.left;
     const int winH = rc.bottom - rc.top;
+
+    if (preservePos) {
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, winW, winH,
+                     SWP_NOMOVE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        SW_LOG_INFO("Preserved Windowed position on resize window=%dx%d (render=%ux%u)",
+                    winW, winH, width, height);
+        return;
+    }
 
     HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{sizeof(mi)};
@@ -519,6 +527,7 @@ bool DX11Backend::Resize(uint32_t width, uint32_t height, uint32_t virtualWidth,
     if (!m_swapChain || width == 0 || height == 0) {
         return false;
     }
+    const bool wasWindowed = m_windowed;
     m_width = width;
     m_height = height;
     m_virtualWidth = virtualWidth > 0 ? virtualWidth : m_width;
@@ -538,7 +547,7 @@ bool DX11Backend::Resize(uint32_t width, uint32_t height, uint32_t virtualWidth,
     m_dsv.Reset();
     m_depthTex.Reset();
 
-    ApplyWindowMode(m_hwnd, width, height, windowed);
+    ApplyWindowMode(m_hwnd, width, height, windowed, wasWindowed && windowed);
 
     UINT flags = m_allowTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
     HRESULT hr = m_swapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, flags);
