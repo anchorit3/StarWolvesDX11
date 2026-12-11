@@ -94,7 +94,7 @@ copy /Y "%HOST64%"                        "%STAGE_DIR%\dx12_host64\sw_dx12_host6
 copy /Y "%DXC64_BIN_DIR%\dxcompiler.dll"  "%STAGE_DIR%\dx12_host64\dxcompiler.dll" >nul || exit /b 1
 copy /Y "%DXC64_BIN_DIR%\dxil.dll"        "%STAGE_DIR%\dx12_host64\dxil.dll" >nul || exit /b 1
 
-<nul set /p="%VERSION%">"%STAGE_DIR%\sw_dx12_version.txt" || exit /b 1
+echo %VERSION%> "%STAGE_DIR%\sw_dx12_version.txt" || exit /b 1
 
 powershell -NoProfile -Command "Compress-Archive -Path '%STAGE_DIR%\*' -DestinationPath '%ZIP_PATH%' -Force"
 if errorlevel 1 (
