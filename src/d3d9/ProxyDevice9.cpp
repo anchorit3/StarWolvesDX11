@@ -74,6 +74,10 @@ ProxyDevice9::~ProxyDevice9() {
     if (m_renderTarget) { m_renderTarget->Release(); m_renderTarget = nullptr; }
     if (m_backBuffer) { m_backBuffer->Release(); m_backBuffer = nullptr; }
 
+    if (m_alive) {
+        m_alive->store(false, std::memory_order_release);
+    }
+
     if (m_backend) {
         m_backend->Shutdown();
         m_backend.reset();

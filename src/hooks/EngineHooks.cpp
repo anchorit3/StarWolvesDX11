@@ -37,6 +37,10 @@ struct GameProfile {
     uintptr_t   addrGuiFindControl;
     uintptr_t   addrGlobalRootPtr;
     size_t      rootEngine3DOffset;
+    size_t      optRootWndOffset;
+    size_t      optResVecOffset;
+    size_t      optWidthOffset;
+    size_t      optHeightOffset;
     size_t      optFullscreenOffset;
     size_t      guiControlCheckedOffset;
     uintptr_t   addrResFilterPatch;
@@ -62,6 +66,10 @@ constexpr GameProfile kGameProfiles[] = {
         0x004669A0, // GuiFindControl
         0x006DA200, // g_Root
         0x78,
+        0x1C,       // OptionsWindow rootWnd
+        0x30,       // OptionsWindow res vector (begin/end)
+        0x3C,       // OptionsWindow width
+        0x40,       // OptionsWindow height
         0x88,
         0x204,
         0x00508417,
@@ -85,6 +93,10 @@ constexpr GameProfile kGameProfiles[] = {
         0x0046DED0, // GuiFindControl
         0x007B0B38, // g_Root
         0x94,
+        0x1C,       // OptionsWindow rootWnd
+        0x30,       // OptionsWindow res vector (begin/end)
+        0x3C,       // OptionsWindow width
+        0x40,       // OptionsWindow height
         0x90,
         0x228,
         0x0055F7E3,
@@ -658,12 +670,22 @@ uint32_t __fastcall Hook_OptionsWindowInit(void* ecx, void*) {
         const bool borderless = (g_activeBorderless.load(std::memory_order_acquire) != 0);
         if (physW > 0 && physH > 0) {
             auto* base = reinterpret_cast<uint8_t*>(ecx);
-            void* rootWnd = *reinterpret_cast<void**>(base + 0x1C);
-            const auto* vecBegin = *reinterpret_cast<const uint8_t* const*>(base + 0x30);
-            const auto* vecEnd   = *reinterpret_cast<const uint8_t* const*>(base + 0x34);
-            const size_t count = (vecBegin && vecEnd > vecBegin)
-                ? static_cast<size_t>(vecEnd - vecBegin) / 16u
-                : 0u;
+            void* rootWnd = (g_activeProfile->optRootWndOffset != 0)
+                ? *reinterpret_cast<void**>(base + g_activeProfile->optRootWndOffset)
+                : nullptr;
+            const uint8_t* vecBegin = nullptr;
+            const uint8_t* vecEnd   = nullptr;
+            size_t count = 0;
+            if (g_activeProfile->optResVecOffset != 0) {
+                vecBegin = *reinterpret_cast<const uint8_t* const*>(base + g_activeProfile->optResVecOffset);
+                vecEnd   = *reinterpret_cast<const uint8_t* const*>(base + g_activeProfile->optResVecOffset + 4);
+                if (vecBegin && vecEnd > vecBegin && ((vecEnd - vecBegin) % 16u) == 0) {
+                    const size_t n = static_cast<size_t>(vecEnd - vecBegin) / 16u;
+                    if (n <= 256u) {
+                        count = n;
+                    }
+                }
+            }
 
             int matchIdx = -1;
             for (size_t i = 0; i < count; ++i) {
@@ -689,8 +711,12 @@ uint32_t __fastcall Hook_OptionsWindowInit(void* ecx, void*) {
                 }
             }
 
-            *reinterpret_cast<uint32_t*>(base + 0x3C) = physW;
-            *reinterpret_cast<uint32_t*>(base + 0x40) = physH;
+            if (g_activeProfile->optWidthOffset != 0) {
+                *reinterpret_cast<uint32_t*>(base + g_activeProfile->optWidthOffset) = physW;
+            }
+            if (g_activeProfile->optHeightOffset != 0) {
+                *reinterpret_cast<uint32_t*>(base + g_activeProfile->optHeightOffset) = physH;
+            }
             if (g_activeProfile->optFullscreenOffset != 0) {
                 *reinterpret_cast<uint32_t*>(base + g_activeProfile->optFullscreenOffset) = borderless ? 1u : 0u;
             }
@@ -1188,6 +1214,14 @@ bool ScanStarWolves3Profile(GameProfile& out) {
                 out.optFullscreenOffset,
                 out.guiControlCheckedOffset,
                 static_cast<uint32_t>(out.addrResFilterPatch));
+
+    // SW3 OptionsWindow struct layout differs from SW1/SW2 (OptFS=+0xB0, ChangeRes/ResFilter unmapped);
+    // hooking OptionsWindowInit with unverified offsets corrupts memory when opening Options.
+    if (out.addrOptionsWindowInit != 0) {
+        SW_LOG_INFO("SW3: Disabling OptionsWindowInit hook (scanned candidate 0x%08X has unverified SW3 struct layout)",
+                    static_cast<uint32_t>(out.addrOptionsWindowInit));
+        out.addrOptionsWindowInit = 0;
+    }
 
     return out.addrLoadTexture != 0 || out.addrLoadTextureEx != 0 ||
            out.addrSetDeviceCoopLevel != 0 || out.addrInputPoll != 0 ||

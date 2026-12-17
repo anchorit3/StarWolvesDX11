@@ -3,6 +3,7 @@
 #include "../rhi/IRenderBackend.h"
 #include <d3d9.h>
 #include <atomic>
+#include <memory>
 #include <vector>
 
 namespace sw {
@@ -38,6 +39,7 @@ public:
 private:
     std::atomic<ULONG> m_refCount{1};
     ProxyDevice9* m_device = nullptr;
+    std::shared_ptr<std::atomic<bool>> m_deviceAlive;
     UINT m_length = 0;
     DWORD m_usage = 0;
     DWORD m_fvf = 0;
@@ -81,6 +83,7 @@ public:
 private:
     std::atomic<ULONG> m_refCount{1};
     ProxyDevice9* m_device = nullptr;
+    std::shared_ptr<std::atomic<bool>> m_deviceAlive;
     UINT m_length = 0;
     DWORD m_usage = 0;
     D3DFORMAT m_format = D3DFMT_INDEX16;

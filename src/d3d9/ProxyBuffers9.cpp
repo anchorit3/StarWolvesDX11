@@ -8,9 +8,10 @@ namespace sw {
 // ============================================================================
 
 ProxyVertexBuffer9::ProxyVertexBuffer9(ProxyDevice9* dev, UINT length, DWORD usage, DWORD fvf, D3DPOOL pool)
-    : m_device(dev), m_length(length), m_usage(usage), m_fvf(fvf), m_pool(pool) {
+    : m_device(dev), m_deviceAlive(dev ? dev->GetAliveFlag() : nullptr),
+      m_length(length), m_usage(usage), m_fvf(fvf), m_pool(pool) {
     m_shadow.resize(length, 0);
-    if (m_device && m_device->GetBackend()) {
+    if (m_deviceAlive && m_deviceAlive->load(std::memory_order_acquire) && m_device && m_device->GetBackend()) {
         BufferDesc bd{};
         bd.sizeBytes = length;
         bd.isIndex = false;
@@ -20,10 +21,11 @@ ProxyVertexBuffer9::ProxyVertexBuffer9(ProxyDevice9* dev, UINT length, DWORD usa
 }
 
 ProxyVertexBuffer9::~ProxyVertexBuffer9() {
-    if (m_device && m_device->GetBackend() && m_handle != 0) {
+    if (m_deviceAlive && m_deviceAlive->load(std::memory_order_acquire) &&
+        m_device && m_device->GetBackend() && m_handle != 0) {
         m_device->GetBackend()->DestroyBuffer(m_handle);
-        m_handle = 0;
     }
+    m_handle = 0;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyVertexBuffer9::QueryInterface(REFIID riid, void** ppvObj) {
@@ -51,8 +53,12 @@ ULONG STDMETHODCALLTYPE ProxyVertexBuffer9::Release() {
 
 HRESULT STDMETHODCALLTYPE ProxyVertexBuffer9::GetDevice(IDirect3DDevice9** ppDevice) {
     if (!ppDevice) return D3DERR_INVALIDCALL;
+    if (!m_deviceAlive || !m_deviceAlive->load(std::memory_order_acquire) || !m_device) {
+        *ppDevice = nullptr;
+        return D3DERR_INVALIDCALL;
+    }
     *ppDevice = m_device;
-    if (m_device) m_device->AddRef();
+    m_device->AddRef();
     return D3D_OK;
 }
 
@@ -82,7 +88,9 @@ HRESULT STDMETHODCALLTYPE ProxyVertexBuffer9::Lock(UINT OffsetToLock, UINT SizeT
 }
 
 HRESULT STDMETHODCALLTYPE ProxyVertexBuffer9::Unlock() {
-    if (m_locked && !m_readOnlyLock && m_handle != 0 && m_device && m_device->GetBackend()) {
+    if (m_locked && !m_readOnlyLock && m_handle != 0 &&
+        m_deviceAlive && m_deviceAlive->load(std::memory_order_acquire) &&
+        m_device && m_device->GetBackend()) {
         if (m_usage & D3DUSAGE_DYNAMIC) {
             // Dynamic DX11 buffers use WRITE_DISCARD at offset 0 -> upload full shadow so partial locks never wipe prior vertices
             m_device->GetBackend()->UpdateBuffer(m_handle, 0, m_length, m_shadow.data());
@@ -110,9 +118,10 @@ HRESULT STDMETHODCALLTYPE ProxyVertexBuffer9::GetDesc(D3DVERTEXBUFFER_DESC* pDes
 // ============================================================================
 
 ProxyIndexBuffer9::ProxyIndexBuffer9(ProxyDevice9* dev, UINT length, DWORD usage, D3DFORMAT format, D3DPOOL pool)
-    : m_device(dev), m_length(length), m_usage(usage), m_format(format), m_pool(pool) {
+    : m_device(dev), m_deviceAlive(dev ? dev->GetAliveFlag() : nullptr),
+      m_length(length), m_usage(usage), m_format(format), m_pool(pool) {
     m_shadow.resize(length, 0);
-    if (m_device && m_device->GetBackend()) {
+    if (m_deviceAlive && m_deviceAlive->load(std::memory_order_acquire) && m_device && m_device->GetBackend()) {
         BufferDesc bd{};
         bd.sizeBytes = length;
         bd.isIndex = true;
@@ -123,10 +132,11 @@ ProxyIndexBuffer9::ProxyIndexBuffer9(ProxyDevice9* dev, UINT length, DWORD usage
 }
 
 ProxyIndexBuffer9::~ProxyIndexBuffer9() {
-    if (m_device && m_device->GetBackend() && m_handle != 0) {
+    if (m_deviceAlive && m_deviceAlive->load(std::memory_order_acquire) &&
+        m_device && m_device->GetBackend() && m_handle != 0) {
         m_device->GetBackend()->DestroyBuffer(m_handle);
-        m_handle = 0;
     }
+    m_handle = 0;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyIndexBuffer9::QueryInterface(REFIID riid, void** ppvObj) {
@@ -154,8 +164,12 @@ ULONG STDMETHODCALLTYPE ProxyIndexBuffer9::Release() {
 
 HRESULT STDMETHODCALLTYPE ProxyIndexBuffer9::GetDevice(IDirect3DDevice9** ppDevice) {
     if (!ppDevice) return D3DERR_INVALIDCALL;
+    if (!m_deviceAlive || !m_deviceAlive->load(std::memory_order_acquire) || !m_device) {
+        *ppDevice = nullptr;
+        return D3DERR_INVALIDCALL;
+    }
     *ppDevice = m_device;
-    if (m_device) m_device->AddRef();
+    m_device->AddRef();
     return D3D_OK;
 }
 
@@ -185,7 +199,9 @@ HRESULT STDMETHODCALLTYPE ProxyIndexBuffer9::Lock(UINT OffsetToLock, UINT SizeTo
 }
 
 HRESULT STDMETHODCALLTYPE ProxyIndexBuffer9::Unlock() {
-    if (m_locked && !m_readOnlyLock && m_handle != 0 && m_device && m_device->GetBackend()) {
+    if (m_locked && !m_readOnlyLock && m_handle != 0 &&
+        m_deviceAlive && m_deviceAlive->load(std::memory_order_acquire) &&
+        m_device && m_device->GetBackend()) {
         if (m_usage & D3DUSAGE_DYNAMIC) {
             m_device->GetBackend()->UpdateBuffer(m_handle, 0, m_length, m_shadow.data());
         } else {

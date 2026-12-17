@@ -97,7 +97,8 @@ RHIFormat D3DFormatToRHI(D3DFORMAT fmt) {
 
 ProxySurface9::ProxySurface9(ProxyDevice9* dev, ProxyTexture9* parentTex, UINT level,
                              UINT width, UINT height, D3DFORMAT format, D3DPOOL pool, DWORD usage)
-    : m_device(dev), m_parentTex(parentTex), m_level(level),
+    : m_device(dev), m_deviceAlive(dev ? dev->GetAliveFlag() : nullptr),
+      m_parentTex(parentTex), m_level(level),
       m_width(std::max(1u, width)), m_height(std::max(1u, height)),
       m_format(format), m_pool(pool), m_usage(usage) {
     if (m_parentTex) {
@@ -138,8 +139,12 @@ ULONG STDMETHODCALLTYPE ProxySurface9::Release() {
 
 HRESULT STDMETHODCALLTYPE ProxySurface9::GetDevice(IDirect3DDevice9** ppDevice) {
     if (!ppDevice) return D3DERR_INVALIDCALL;
+    if (!m_deviceAlive || !m_deviceAlive->load(std::memory_order_acquire) || !m_device) {
+        *ppDevice = nullptr;
+        return D3DERR_INVALIDCALL;
+    }
     *ppDevice = m_device;
-    if (m_device) m_device->AddRef();
+    m_device->AddRef();
     return D3D_OK;
 }
 
@@ -216,7 +221,8 @@ void ProxySurface9::CopyFromSurface(const ProxySurface9* src) {
 
 ProxyTexture9::ProxyTexture9(ProxyDevice9* dev, UINT width, UINT height, UINT levels,
                              DWORD usage, D3DFORMAT format, D3DPOOL pool, const std::string& debugName)
-    : m_device(dev), m_width(std::max(1u, width)), m_height(std::max(1u, height)),
+    : m_device(dev), m_deviceAlive(dev ? dev->GetAliveFlag() : nullptr),
+      m_width(std::max(1u, width)), m_height(std::max(1u, height)),
       m_usage(usage), m_format(format), m_pool(pool), m_debugName(debugName) {
     m_levels = (levels == 0) ? CalcMipCount(m_width, m_height) : levels;
     m_isUI = ContainsCaseInsensitive(m_debugName, "gui\\") ||
@@ -232,7 +238,9 @@ ProxyTexture9::ProxyTexture9(ProxyDevice9* dev, UINT width, UINT height, UINT le
     }
 
     // Create GPU texture for DEFAULT / MANAGED pools (SYSTEMMEM / SCRATCH are CPU-only staging)
-    if (pool != D3DPOOL_SYSTEMMEM && pool != D3DPOOL_SCRATCH && m_device && m_device->GetBackend()) {
+    if (pool != D3DPOOL_SYSTEMMEM && pool != D3DPOOL_SCRATCH &&
+        m_deviceAlive && m_deviceAlive->load(std::memory_order_acquire) &&
+        m_device && m_device->GetBackend()) {
         {
             std::lock_guard<std::mutex> lock(g_liveTexMutex);
             g_liveGpuTextures.insert(this);
@@ -260,10 +268,11 @@ ProxyTexture9::~ProxyTexture9() {
         TextureOverrideManager::Get().OnOverrideDestroyed();
         m_isOverridden = false;
     }
-    if (m_device && m_device->GetBackend() && m_handle != 0) {
+    if (m_deviceAlive && m_deviceAlive->load(std::memory_order_acquire) &&
+        m_device && m_device->GetBackend() && m_handle != 0) {
         m_device->GetBackend()->DestroyTexture(m_handle);
-        m_handle = 0;
     }
+    m_handle = 0;
 }
 
 HRESULT STDMETHODCALLTYPE ProxyTexture9::QueryInterface(REFIID riid, void** ppvObj) {
@@ -292,8 +301,12 @@ ULONG STDMETHODCALLTYPE ProxyTexture9::Release() {
 
 HRESULT STDMETHODCALLTYPE ProxyTexture9::GetDevice(IDirect3DDevice9** ppDevice) {
     if (!ppDevice) return D3DERR_INVALIDCALL;
+    if (!m_deviceAlive || !m_deviceAlive->load(std::memory_order_acquire) || !m_device) {
+        *ppDevice = nullptr;
+        return D3DERR_INVALIDCALL;
+    }
     *ppDevice = m_device;
-    if (m_device) m_device->AddRef();
+    m_device->AddRef();
     return D3D_OK;
 }
 
@@ -337,7 +350,9 @@ HRESULT STDMETHODCALLTYPE ProxyTexture9::UnlockRect(UINT Level) {
 HRESULT STDMETHODCALLTYPE ProxyTexture9::AddDirtyRect(const RECT*) { return D3D_OK; }
 
 bool ProxyTexture9::TryApplyOverride(bool forceReload) {
-    if ((m_isOverridden && !forceReload) || m_debugName.empty() || !m_device || !m_device->GetBackend()) {
+    if ((m_isOverridden && !forceReload) || m_debugName.empty() ||
+        !m_deviceAlive || !m_deviceAlive->load(std::memory_order_acquire) ||
+        !m_device || !m_device->GetBackend()) {
         return false;
     }
     if ((m_usage & D3DUSAGE_RENDERTARGET) != 0 || (m_usage & D3DUSAGE_DYNAMIC) != 0) {
@@ -385,7 +400,9 @@ bool ProxyTexture9::TryApplyOverride(bool forceReload) {
 }
 
 bool ProxyTexture9::RestoreOriginalTexture() {
-    if (!m_isOverridden || !m_device || !m_device->GetBackend()) {
+    if (!m_isOverridden ||
+        !m_deviceAlive || !m_deviceAlive->load(std::memory_order_acquire) ||
+        !m_device || !m_device->GetBackend()) {
         return false;
     }
 
@@ -425,6 +442,9 @@ bool ProxyTexture9::RestoreOriginalTexture() {
 
 void ProxyTexture9::RefreshOverrideState() {
     if (m_debugName.empty() || m_pool == D3DPOOL_SYSTEMMEM || m_pool == D3DPOOL_SCRATCH) {
+        return;
+    }
+    if (!m_deviceAlive || !m_deviceAlive->load(std::memory_order_acquire) || !m_device) {
         return;
     }
     if ((m_usage & D3DUSAGE_RENDERTARGET) != 0 || (m_usage & D3DUSAGE_DYNAMIC) != 0) {
@@ -476,7 +496,9 @@ void ProxyTexture9::UploadMip(UINT level) {
     if (m_isOverridden) {
         return;
     }
-    if (m_handle == 0 || level >= m_surfaces.size() || !m_device || !m_device->GetBackend()) {
+    if (m_handle == 0 || level >= m_surfaces.size() ||
+        !m_deviceAlive || !m_deviceAlive->load(std::memory_order_acquire) ||
+        !m_device || !m_device->GetBackend()) {
         return;
     }
     const auto* surf = m_surfaces[level].get();
@@ -506,7 +528,9 @@ void ProxyTexture9::CopyAllMipsFrom(const ProxyTexture9* src) {
             UploadMip(i);
         }
     }
-    if (!m_isOverridden && namePropagated && m_handle != 0 && m_device && m_device->GetBackend()) {
+    if (!m_isOverridden && namePropagated && m_handle != 0 &&
+        m_deviceAlive && m_deviceAlive->load(std::memory_order_acquire) &&
+        m_device && m_device->GetBackend()) {
         m_device->GetBackend()->SetTextureDebugName(m_handle, m_debugName.c_str());
     }
 }

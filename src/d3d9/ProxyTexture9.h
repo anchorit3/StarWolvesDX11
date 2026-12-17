@@ -49,6 +49,7 @@ public:
 private:
     std::atomic<ULONG> m_refCount{1};
     ProxyDevice9* m_device = nullptr;
+    std::shared_ptr<std::atomic<bool>> m_deviceAlive;
     ProxyTexture9* m_parentTex = nullptr;
     UINT m_level = 0;
     UINT m_width = 1;
@@ -114,6 +115,7 @@ private:
 
     std::atomic<ULONG> m_refCount{1};
     ProxyDevice9* m_device = nullptr;
+    std::shared_ptr<std::atomic<bool>> m_deviceAlive;
     UINT m_width = 1;
     UINT m_height = 1;
     UINT m_levels = 1;

@@ -20,6 +20,7 @@ public:
     ~ProxyDevice9();
 
     IRenderBackend* GetBackend() const { return m_backend.get(); }
+    std::shared_ptr<std::atomic<bool>> GetAliveFlag() const { return m_alive; }
     void SyncBoundTextureHandles();
 
     // IUnknown
@@ -152,6 +153,7 @@ private:
     uint32_t ComputeStrideFromFVF(DWORD fvf) const;
 
     std::atomic<ULONG> m_refCount{1};
+    std::shared_ptr<std::atomic<bool>> m_alive = std::make_shared<std::atomic<bool>>(true);
     ProxyD3D9* m_d3d9 = nullptr;
     std::unique_ptr<IRenderBackend> m_backend;
     std::unique_ptr<DebugOverlay> m_overlay;
